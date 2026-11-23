@@ -1,4 +1,14 @@
+using Microsoft.EntityFrameworkCore;
+using PayLink.Api.Data;
+
 var builder = WebApplication.CreateBuilder(args);
+
+
+var connectionString = builder.Configuration
+    .GetConnectionString("DefaultConnection");
+
+builder.Services.AddDbContext<PayLinkDbContext>(options =>
+    options.UseSqlServer(connectionString));
 
 // Add services to the container.
 // Learn more about configuring OpenAPI at https://aka.ms/aspnet/openapi

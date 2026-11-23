@@ -1,28 +1,33 @@
-# PayLink-Project
+# PayLink
 
-## Project Description
 A bill-payment and digital-wallet backend system.
 
 ## Technology Stack
-- .NET
-- SQL Server
-- Docker
+- .NET 9 (ASP.NET Core)
+- SQL Server 2022
+- Docker and Docker Compose
 - GitHub Actions
+- xUnit
 
 ## Prerequisites
-- Docker
-- Docker Compose
+- Docker Desktop
 
 ## Run the Project
 
-1. Clone the repository.
-2. Configure the required environment variables.
-3. Run:
+```bash
+git clone https://github.com/youstina42/PayLink-Project.git
+cd PayLink-Project
+docker compose up --build
+```
 
-   docker compose up --build
+Open http://localhost:8080/health. You should see `PayLink is running`.
 
 ## Project Structure
-Explain the main folders.
+- `src/PayLink.Api` - the ASP.NET Core application and its Dockerfile
+- `tests/PayLink.Tests` - unit tests (xUnit)
+- `docs/` - requirements, design, prompt log and reports
+- `.github/workflows/ci.yml` - the CI pipeline
+- `docker-compose.yml` - starts the API and SQL Server
 
 ## Team Members
-List the team members and responsibilities.
+(write each member's name and role here)

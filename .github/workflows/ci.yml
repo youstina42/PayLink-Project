@@ -1,36 +1,28 @@
-
-name: PayLink CI
+name: CI
 
 on:
   push:
-    branches:
-      - main
-
-  pull_request:
-    branches:
-      - main
 
 jobs:
-  build:
-    name: Build ASP.NET Core API
-
+  build-test:
     runs-on: ubuntu-latest
-
     steps:
-      # Step 1: Download repository code
-      - name: Checkout repository
+      - name: Checkout
         uses: actions/checkout@v4
 
-      # Step 2: Install .NET 9
-      - name: Setup .NET
+      - name: Set up .NET
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '9.0.x'
 
-      # Step 3: Restore dependencies
-      - name: Restore dependencies
-        run: dotnet restore PayLink.Api.csproj
+      - name: Restore
+        run: dotnet restore PayLink.sln
 
-      # Step 4: Build application
-      - name: Build application
-        run: dotnet build PayLink.Api.csproj --configuration Release --no-restore
+      - name: Lint (format check)
+        run: dotnet format PayLink.sln --verify-no-changes --no-restore
+
+      - name: Build
+        run: dotnet build PayLink.sln -c Release --no-restore
+
+      - name: Test
+        run: dotnet test PayLink.sln -c Release --no-build

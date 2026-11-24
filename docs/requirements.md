@@ -291,6 +291,140 @@ PayLink is a backend system that lets customers pay utility bills from a digital
 | **Functional Requirement** | **FR-15:** The system supports at least 3 billers with different formats (ElectroCo, AquaCo, TopUpNet); NetCo batch is optional<br>(related: section 2.4 change request, Modifiability target) |
 | **Acceptance Criteria** | **Scenario 1: Change limited to the adapter**<br>**Given** ElectroCo announces API v2<br>**When** I update only the ElectroCo adapter and its configuration<br>**Then** the list of changed files contains only ElectroCo integration files and configuration.<br><br>**Scenario 2: Same internal behavior**<br>**Given** ElectroCo now uses piasters and signed requests<br>**When** the adapter converts amounts and signs requests<br>**Then** the rest of the system still sees exact decimal EGP amounts, and the customer's total is unchanged (for example 350.00 + 2.50 = 352.50 EGP).<br><br>**Scenario 3: Other billers unaffected**<br>**Given** the v2 change is deployed<br>**When** I run the tests for AquaCo and TopUpNet<br>**Then** they pass without any change. |
 
+## 7. Bill Inquiry
+
+### US-22 - Live Bill Inquiry with Fee and Total Calculation
+
+| **Actor** | Customer |
+|---|---|
+| **User Story** | As a customer, I want to inquire about my bill using my required biller input (e.g., meter number or phone number) for billers that support live inquiry, so that I can see the bill amount, service fee, and total amount before paying. |
+| **Priority / Requirement** | Must (FR-8, FR-16) |
+| **Acceptance Criteria** | **Scenario 1:**<br>**Given** a customer selects an active live-inquiry biller (such as ElectroCo, AquaCo, or TopUpNet; excluding batch-only billers like NetCo) and enters valid required input details (e.g., meter number or phone number),<br>**When** the customer submits a bill inquiry,<br>**Then** PayLink queries the biller and displays the bill amount due, the calculated service fee based on the biller's fee rule (or `0.00 EGP` during an active promotion period for that biller), and the exact total amount (`bill amount + service fee`).<br><br>**Scenario 2:**<br>**Given** a customer submits a bill inquiry with an invalid or non-existent meter/account identifier,<br>**When** the biller returns an error or not-found response,<br>**Then** PayLink displays a clear error message to the customer and does not proceed to payment. |
+
+---
+
+## 8. Payment from Wallet
+
+### US-23 - Pay a Live or Asynchronous Bill from Wallet Balance
+
+| **Actor** | Customer |
+|---|---|
+| **User Story** | As a customer, I want to pay my bill for live or asynchronous billers using my PayLink wallet balance, so that my utility bill is settled without visiting a physical office. |
+| **Priority / Requirement** | Must (Section 2.2, Section 2.4, FR-5, FR-9, FR-12, FR-15, FR-22) |
+| **Acceptance Criteria** | **Standard Live & Asynchronous Payment Flow:**<br>**Given** an unblocked customer has sufficient available wallet balance to cover the total amount (`bill amount + service fee`) and passes all fraud and limit checks,<br>**When** the customer confirms the bill payment for a live or asynchronous biller,<br>**Then** the system moves the total amount from the customer's `available balance` to `held balance` via a ledger entry, transitions the payment to `FundsHeld`, sends the payment request with a unique reference to the biller, and transitions the payment to `SentToBiller`.<br><br>**Given** a live biller (e.g., ElectroCo or AquaCo) confirms the payment within the 10-second timeout,<br>**When** confirmation is received,<br>**Then** PayLink converts the held funds into a final charge via ledger entries, credits its service fee income, marks the payment as `Completed`, and sends an SMS and push notification receipt to the customer.<br><br>**Given** an asynchronous biller (e.g., TopUpNet) initially replies `"accepted"` and later invokes the callback URL with `"success"`,<br>**When** the `"success"` callback is processed,<br>**Then** PayLink converts the hold into a final charge, marks the payment as `Completed`, and sends an SMS and push notification to the customer.<br><br>**Wallet Balance & Concurrency Validation:**<br>**Given** a customer attempts to pay a bill when their available wallet balance is less than the total amount,<br>**When** the payment request is validated,<br>**Then** the payment is immediately `Rejected` without holding any funds, and the wallet balance never goes negative.<br><br>**Given** two concurrent payment requests arrive at the same moment from the same wallet whose available balance covers only one,<br>**When** both requests are processed,<br>**Then** only one payment succeeds in holding funds and proceeding, while the other is `Rejected` due to insufficient funds, ensuring zero negative balances. |
+
+### US-24 - Pay a NetCo Batch Bill from Wallet Balance
+
+| **Actor** | Customer |
+|---|---|
+| **User Story** | As a customer, I want to manually enter my NetCo bill amount and pay it from my PayLink wallet through the daily batch process, so that I can settle my internet bill even though NetCo does not support live bill inquiry. |
+| **Priority / Requirement** | Should / Optional (Section 2.4, Section 2.5, Section 2.6, FR-5, FR-9, FR-12, FR-15, FR-22) |
+| **Acceptance Criteria** | **Manual Bill Amount & Fee Calculation:**<br>**Given** a customer selects NetCo (which does not support live bill inquiry),<br>**When** the customer enters the bill amount manually,<br>**Then** PayLink validates the entered amount against payment limits and catalog rules, calculates the tiered internet service fee (`2 EGP` up to `200 EGP`, `4 EGP` above `200 EGP`, or `0.00 EGP` during an active promotion), and displays the total amount (`bill amount + service fee`) before confirmation.<br><br>**Hold Funds:**<br>**Given** an unblocked customer has sufficient available wallet balance to cover the total amount and passes all fraud and limit checks for a NetCo payment,<br>**When** the customer confirms the NetCo payment,<br>**Then** PayLink moves the total amount from the customer's `available balance` to `held balance` through a ledger entry and sets the payment state to `FundsHeld`.<br><br>**Given** a customer's available wallet balance is less than the NetCo total amount,<br>**When** the customer attempts to confirm the payment,<br>**Then** the payment is immediately `Rejected` without holding any funds, and the wallet balance never goes negative.<br><br>**Daily Batch CSV Submission:**<br>**Given** one or more NetCo payments are in the `FundsHeld` state,<br>**When** PayLink generates and uploads the daily batch CSV file to NetCo,<br>**Then** the confirmed NetCo payments are included in the batch, their status transitions to `SentToBiller`, and the funds remain in `held balance` while awaiting the result CSV the next morning.<br><br>**Successful NetCo Batch Result:**<br>**Given** a NetCo payment is in the `SentToBiller` state awaiting batch settlement,<br>**When** the next morning's result CSV confirms successful payment,<br>**Then** PayLink converts the held funds into a final charge through ledger entries, credits its service fee income, marks the payment as `Completed`, and sends an SMS and push notification to the customer.<br><br>**Failed NetCo Batch Result:**<br>**Given** a NetCo payment is in the `SentToBiller` state awaiting batch settlement,<br>**When** the next morning's result CSV indicates payment failure,<br>**Then** PayLink marks the payment as `Failed`, releases the held funds back to the customer's `available balance` through a ledger entry (transitioning to `Refunded`), and sends an SMS and push notification explaining the failure. |
+
+### US-25 - Release Held Funds on Failed Live Biller Payment
+
+| **Actor** | Customer |
+|---|---|
+| **User Story** | As a customer, I want my held wallet funds to be returned if a live biller refuses my payment, so that I do not lose money for an unpaid bill. |
+| **Priority / Requirement** | Must (Section 2.2, Section 2.7, FR-12, FR-22) |
+| **Acceptance Criteria** | **Given** a payment is in the `SentToBiller` state with funds held in the customer's wallet,<br>**When** the biller refuses the payment (e.g., AquaCo returns an error code or payment exceeds the bill amount),<br>**Then** the payment transitions to `Failed`, the held funds are released back to the customer's `available balance` via a ledger entry, the payment transitions to `Refunded`, and the customer receives an SMS and push notification with a clear failure reason. |
+
+### US-26 - Agent Payment on Behalf of Customer and Commission Credit
+
+| **Actor** | Agent |
+|---|---|
+| **User Story** | As an agent, I want to pay a bill on behalf of a customer using a PayLink terminal and earn a commission, so that I am compensated for facilitating customer bill payments. |
+| **Priority / Requirement** | Should (Section 2.2, Section 2.6, FR-17) |
+| **Acceptance Criteria** | **Given** an agent submits a bill payment on behalf of a customer and the biller confirms the payment as `Completed`,<br>**When** the hold is converted into a final charge,<br>**Then** PayLink calculates the agent commission as `40%` of the service fee (using exact decimal arithmetic) and credits it to the agent's wallet via a ledger entry. |
+
+---
+
+## 9. Idempotency
+
+### US-27 - Idempotent Payment Request Handling
+
+| **Actor** | Customer or API client |
+|---|---|
+| **User Story** | As a customer or API client, I want repeated payment requests with the same idempotency key to return the original result without charging me again, so that network retries or double-taps never cause duplicate payments. |
+| **Priority / Requirement** | Must (Section 2.3, Section 2.7, FR-10) |
+| **Acceptance Criteria** | **Given** a payment request with a unique `idempotency key` has already been processed (or is currently being processed),<br>**When** the client sends the exact same payment request again with the same `idempotency key` (e.g., due to a slow network),<br>**Then** PayLink does not create a second payment, does not hold or deduct additional funds from the wallet, and returns the original payment result. |
+
+### US-28 - Duplicate Asynchronous Biller Callback Handling
+
+| **Actor** | System operator |
+|---|---|
+| **User Story** | As a system operator, I want duplicate callbacks from asynchronous billers (such as TopUpNet) to be ignored after the first is processed, so that a payment is completed and settled only once. |
+| **Priority / Requirement** | Must (Section 2.7, FR-14) |
+| **Acceptance Criteria** | **Given** TopUpNet has already sent a `"success"` callback for a payment and the payment has transitioned to `Completed`,<br>**When** TopUpNet sends a duplicate `"success"` callback for the same payment reference,<br>**Then** PayLink ignores the duplicate callback, logs the event, and does not alter the wallet balance, ledger, or payment state. |
+
+---
+
+## 10. Payment States and Transitions
+
+### US-29 - Enforce Strict Payment State Machine
+
+| **Actor** | System architect |
+|---|---|
+| **User Story** | As a system architect, I want every payment to exist in exactly one valid state and follow only the defined state transitions, so that money movements and payment statuses remain strictly consistent across both real-time and batch billers. |
+| **Priority / Requirement** | Must (Section 2.5, FR-11) |
+| **Acceptance Criteria** | **Scenario 1:**<br>**Given** a newly created payment in the `Initiated` state,<br>**When** fraud checks pass and the wallet has sufficient available funds,<br>**Then** the payment transitions to `FundsHeld` (where money is reserved in the customer's wallet).<br><br>**Scenario 2:**<br>**Given** a newly created payment in the `Initiated` state,<br>**When** a fraud check fails or wallet funds are insufficient,<br>**Then** the payment transitions to `Rejected` (a final state).<br><br>**Scenario 3:**<br>**Given** a payment in the `FundsHeld` state,<br>**When** the payment request is dispatched to a live/asynchronous biller OR included in the submitted daily batch CSV for NetCo,<br>**Then** the payment transitions to `SentToBiller`.<br><br>**Scenario 4:**<br>**Given** a payment in the `SentToBiller` state,<br>**When** the live/asynchronous biller confirms the payment OR NetCo's next-morning result CSV confirms success,<br>**Then** the payment transitions to `Completed` (a final state).<br><br>**Scenario 5:**<br>**Given** a payment in the `SentToBiller` state,<br>**When** the live/asynchronous biller refuses the payment OR NetCo's next-morning result CSV confirms failure,<br>**Then** the payment transitions to `Failed`, and once the hold is released to the wallet, it transitions to `Refunded` (a final state).<br><br>**Scenario 6:**<br>**Given** a payment is in any final state (`Completed`, `Rejected`, or `Refunded`) or an invalid transition is attempted (e.g., `Initiated` directly to `Completed`, or introducing non-existent states),<br>**When** any component attempts an unauthorized transition,<br>**Then** the system blocks the transition and keeps the payment in its current valid state. |
+
+### US-30 - Timeout Handling, Retries, and Reconciliation Resolution for Unknown Payments
+
+| **Actor** | Customer |
+|---|---|
+| **User Story** | As a customer, I want timed-out payments to be safely verified with the biller before any money is refunded or finalized, so that I am neither double-charged nor refunded for a bill the biller actually accepted. |
+| **Priority / Requirement** | Must (Section 2.5, Section 2.6, Section 2.7, FR-13) |
+| **Acceptance Criteria** | **Scenario 1:**<br>**Given** a payment is in the `SentToBiller` state for a live biller,<br>**When** the biller does not respond within `10 seconds`,<br>**Then** the payment transitions to `Unknown`, the funds remain in `held balance` (never refunded automatically), and the customer is informed that the payment is being processed.<br><br>**Scenario 2:**<br>**Given** a payment is in the `Unknown` state,<br>**When** the retry schedule executes,<br>**Then** PayLink re-queries the biller up to `3 times` (at `1 minute`, `5 minutes`, and `15 minutes`) before waiting for nightly reconciliation.<br><br>**Scenario 3:**<br>**Given** a payment is in the `Unknown` state and a retry, late callback, or settlement file confirms the biller received the payment,<br>**When** confirmation is recorded,<br>**Then** the payment transitions to `Completed` and the held funds are finalized as a charge.<br><br>**Scenario 4:**<br>**Given** a payment is in the `Unknown` state and the biller explicitly refuses it on retry/callback,<br>**When** refusal is confirmed,<br>**Then** the payment transitions to `Failed` and subsequently to `Refunded` once the hold is released.<br><br>**Scenario 5:**<br>**Given** a payment remains in the `Unknown` state after exhausting the 3 retries and is not found in the initial nightly settlement file,<br>**When** nightly reconciliation runs,<br>**Then** the payment stays in `Unknown` (with funds still held) and waits for additional reconciliation cycles before being marked as `Failed` and refunded. |
+
+---
+
+## 11. Payment Limits and Fraud Checks
+
+### US-31 - Enforce Single-Payment and Daily Cumulative Limits
+
+| **Actor** | Compliance and risk manager |
+|---|---|
+| **User Story** | As a compliance and risk manager, I want single-payment and daily cumulative limits enforced on the total payment amount across all active/completed payment states, so that PayLink complies with account tier restrictions. |
+| **Priority / Requirement** | Must (Section 2.6, FR-1, FR-2, FR-18) |
+| **Acceptance Criteria** | **Scenario 1:**<br>**Given** a customer initiates a payment where the total amount (`bill amount + service fee`) is less than `5 EGP` or greater than `10,000 EGP`,<br>**When** the fraud and limit checks run,<br>**Then** the payment is `Rejected` with a clear reason indicating the single-payment limit (`5 EGP` minimum / `10,000 EGP` maximum) was violated.<br><br>**Scenario 2:**<br>**Given** a customer with a `basic` verification level initiates a payment,<br>**When** the total amount of the new payment plus all of the customer's payments from the current day (across `Initiated`, `FundsHeld`, `SentToBiller`, `Unknown`, and `Completed` states) exceeds `5,000 EGP`,<br>**Then** the payment is `Rejected` with a clear reason indicating the daily limit has been exceeded.<br><br>**Scenario 3:**<br>**Given** a customer with a `verified` verification level initiates a payment,<br>**When** the total amount of the new payment plus all of the customer's payments from the current day (across all non-rejected/non-refunded states) exceeds `30,000 EGP`,<br>**Then** the payment is `Rejected` with a clear reason indicating the daily limit has been exceeded. |
+
+### US-32 - Automated Velocity Check and Temporary Account Block
+
+| **Actor** | Fraud prevention system |
+|---|---|
+| **User Story** | As a fraud prevention system, I want to automatically block an account for 10 minutes if more than 5 payments are attempted within 60 seconds, so that rapid automated abuse or compromised accounts are stopped immediately. |
+| **Priority / Requirement** | Should (Section 2.6, FR-19) |
+| **Acceptance Criteria** | **Scenario 1:**<br>**Given** a customer account has already made `5 payments` within the last `60 seconds`,<br>**When** a `6th payment` is initiated from that account within the same 60-second window,<br>**Then** the payment is `Rejected` and the account is automatically blocked for `10 minutes`.<br><br>**Scenario 2:**<br>**Given** an account is temporarily blocked due to the velocity rule,<br>**When** the customer attempts another payment before the 10-minute duration expires,<br>**Then** the fraud check fails and the payment is `Rejected`.<br><br>**Scenario 3:**<br>**Given** the 10-minute velocity block duration has elapsed,<br>**When** the customer initiates a new valid payment (and no support block is active),<br>**Then** the velocity check passes. |
+
+### US-33 - Manual Account Blocking and Unblocking by Support
+
+| **Actor** | Support employee |
+|---|---|
+| **User Story** | As a support employee, I want to manually block and unblock customer accounts with a mandatory reason, so that suspicious or compromised accounts can be frozen indefinitely until investigated and cleared. |
+| **Priority / Requirement** | Should (FR-21, FR-25) |
+| **Acceptance Criteria** | **Scenario 1:**<br>**Given** a support employee selects a customer account and provides a mandatory reason for blocking,<br>**When** the support employee submits the block action,<br>**Then** the account is marked as blocked indefinitely, all subsequent payment attempts from that account are `Rejected` by the fraud check chain, and the action (including who performed it, timestamp, and reason) is recorded in the audit log.<br><br>**Scenario 2:**<br>**Given** a support employee attempts to block or unblock an account without providing a reason,<br>**When** the request is submitted,<br>**Then** the system rejects the action and requires a reason to be entered.<br><br>**Scenario 3:**<br>**Given** an account is indefinitely blocked by support,<br>**When** a support employee submits an unblock action with a mandatory reason,<br>**Then** the block is lifted, the customer can resume making payments, and the unblock action and reason are recorded in the audit log. |
+
+---
+
+## 12. Payment History
+
+### US-34 - View Wallet Balance and Simple Transaction History (Customer)
+
+| **Actor** | Customer |
+|---|---|
+| **User Story** | As a customer, I want to view my current wallet balances and a simple list of my transactions, so that I can track my spending, top-ups, and payment statuses. |
+| **Priority / Requirement** | Must (FR-3) |
+| **Acceptance Criteria** | **Given** an authenticated customer opens their wallet/transaction history screen,<br>**When** the history is retrieved,<br>**Then** PayLink displays the customer's current `available balance` and `held balance` (computed from the ledger) alongside a chronological list of transactions showing the `date`, `transaction type` (e.g., top-up, bill payment, hold, refund), `amount`, `reference`, and `current status`. |
+
+### US-35 - Search Payment by Reference and View Detailed Audit History (Support)
+
+| **Actor** | Support employee |
+|---|---|
+| **User Story** | As a support employee, I want to search for any payment by its unique reference and view its full technical and financial history, so that I can investigate customer inquiries, stuck payments, and reconciliation discrepancies. |
+| **Priority / Requirement** | Must (FR-20, FR-25) |
+| **Acceptance Criteria** | **Scenario 1:**<br>**Given** a support employee enters a valid payment reference into the support search tool,<br>**When** the search is executed,<br>**Then** PayLink displays the detailed payment timeline, including all `state transitions with exact timestamps`, `biller responses and error codes`, and all `related ledger movements` (holds, charges, fee credits, commissions, and refunds).<br><br>**Scenario 2:**<br>**Given** a support employee searches for a payment reference that does not exist,<br>**When** the search is executed,<br>**Then** the system displays a clear message indicating no payment was found for that reference. |
+
 ## 4. Non-Functional Requirements
 
 

@@ -1,9 +1,9 @@
-# AI Prompt Log
+git branch# AI Prompt Log
 
-| Date | Author | Stage | Tool and Model | Prompt | Summary of Answer | Verdict and Why |
-|---|---|---|---|---|---|---|
-| | Requirements | | | | |
-| | Requirements | | | | |
-| | Design | | | | |
-| | Design | | | | |
-| | DevOps | | | | |
+| Date | Author | Stage | Tool and Model | Prompt | Summary of Answer | Verdict and Why | Edited Prompt if exist |
+|---|---|---|---|---|---|---|---|
+| 23-11-2026 | Martina Ashraf | Requirements | Claude | According to the assignment details that provided in the pdf, build a strong user stories with acceptance criteria written as given/when/then.<br>The user stories and acceptance criteria should cover:<br>1. Adding, editing and disabling billers.<br>2. Viewing available billers and their required fields.<br>3. Supporting different biller formats.<br>4. Biller callbacks.<br>5. Biller timeouts and retries.<br>6. Adding new billers without changing existing modules.<br>Do it by using the section (3.2 Functional requirements) that is provided in the pdf. | It provides a user stories with acceptance criteria | Not Accepted; Generate low-value user stories and poor design. | According to the assignment details that provided in the pdf, build a strong user stories with acceptance criteria written as given/when/then.<br>The user stories and acceptance criteria should cover (each one have maximum 4 User stories):<br>1. Adding, editing and disabling billers.<br>2. Viewing available billers and their required fields.<br>3. Supporting different biller formats.<br>4. Biller callbacks.<br>5. Biller timeouts and retries.<br>6. Adding new billers without changing existing modules.<br>Do it by using the section (3.2 Functional requirements) that is provided in the pdf.<br>The structure of each user story should be a header at the top (user story number and name), a table first row contains the actor, second row contains the user story itself, third row contains the functional requirement (functional requirement number and statement), fourth row contains the acceptance criteria. |
+|  | Requirements |  |  |  |  |  |  |
+|  | Design |  |  |  |  |  |  |
+|  | Design |  |  |  |  |  |  |
+|  | DevOps |  |  |  |  |  |  |

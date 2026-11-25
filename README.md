@@ -59,8 +59,8 @@ The design source files are stored in [`docs/design/`](docs/design/). Diagrams a
 | Domain class diagram | [`ClassDiagram.md`](docs/design/ClassDiagram.md) |
 | ER diagram | [`ER_Diagram.md`](docs/design/ER_Diagram.md) |
 | Pay a bill sequence diagram | [`SequenceDiagram/PayBill.md`](docs/design/SequenceDiagram/PayBill.md) |
-| Refund a failed payment sequence diagram | docs/design/SequenceDiagram/PayBill.md |
-| Payment state diagram | docs/design/StateDiagram.md |
+| Refund a failed payment sequence diagram | docs/design/SequenceDiagram/Refund_Sequence_Diagram.md |
+| Payment state diagram | docs/design/Payment_State_Diagram |
 
 
 ## Technology Stack
@@ -89,8 +89,10 @@ PayLink-Project/
 │   │   ├── ClassDiagram.md
 │   │   ├── ER_Diagram.md
 │   │   ├── useCase.md
+|   |   |── Payment_State_Diagram
 │   │   └── SequenceDiagram/
 │   │       └── PayBill.md
+|   |       └── Refund_Sequence_Diagram.md
 │   ├── reports/
 │   │   └── phase-1-report.pdf
 │   ├── requirements.md

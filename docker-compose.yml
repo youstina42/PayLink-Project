@@ -4,7 +4,7 @@ services:
     container_name: paylink-database
     environment:
       ACCEPT_EULA: "Y"
-      MSSQL_SA_PASSWORD: ${MSSQL_SA_PASSWORD:-PayLink_StrongPass123!}
+      MSSQL_SA_PASSWORD: ${MSSQL_SA_PASSWORD:?Please set MSSQL_SA_PASSWORD in .env}
     ports:
       - "1433:1433"
     volumes:
@@ -24,7 +24,7 @@ services:
     ports:
       - "8080:8080"
     environment:
-      ConnectionStrings__DefaultConnection: "Server=db,1433;Database=PayLinkDB;User Id=sa;Password=${MSSQL_SA_PASSWORD:-PayLink_StrongPass123!};TrustServerCertificate=True"
+      ConnectionStrings__DefaultConnection: "Server=db,1433;Database=PayLinkDB;User Id=sa;Password=${MSSQL_SA_PASSWORD:?Please set MSSQL_SA_PASSWORD in .env};TrustServerCertificate=True"
     depends_on:
       db:
         condition: service_healthy

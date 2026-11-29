@@ -1,27 +1,33 @@
 
 ```mermaid
+
 erDiagram
+
     USERS {
         uuid id PK
         string name
-        string role "Customer, Agent, SupportEmployee, Admin"
+        string role "Customer, Agent, SupportEmployee, Admin, System"
         string password_hash
         datetime created_at
     }
+
     CUSTOMERS {
         uuid user_id PK, FK
         string verification_level "Basic, Verified"
         datetime registered_at
     }
+
     AGENTS {
         uuid user_id PK, FK
         string shop_name
     }
+
     ACCOUNTS {
         uuid id PK
         uuid customer_id FK, UK
         string status
     }
+
     ACCOUNT_BLOCKS {
         uuid id PK
         uuid account_id FK
@@ -34,10 +40,11 @@ erDiagram
     WALLETS {
         uuid id PK
         uuid owner_user_id FK, UK
-        string owner_type "Customer or Agent"
+        string owner_type "CUSTOMER, AGENT, PLATFORM"
         string currency
-        long version "optimistic locking"
+        binary row_version "SQL Server rowversion"
     }
+
     LEDGER_ENTRIES {
         uuid id PK
         uuid wallet_id FK
@@ -49,6 +56,7 @@ erDiagram
         string reason
         datetime created_at
     }
+
     FUNDS_HOLDS {
         uuid id PK
         uuid wallet_id FK
@@ -57,11 +65,12 @@ erDiagram
         string status "ACTIVE, RELEASED, CAPTURED"
         datetime created_at
     }
+
     TOP_UPS {
         uuid id PK
         uuid wallet_id FK
         uuid ledger_entry_id FK
-        uuid agent_id FK "nullable, for agent cash"
+        uuid agent_id FK "nullable"
         string method "CARD or AGENT_CASH"
         decimal amount
         datetime created_at
@@ -76,6 +85,7 @@ erDiagram
         string status
         string adapter_key
     }
+
     BILLER_SERVICES {
         uuid id PK
         uuid biller_id FK
@@ -84,6 +94,7 @@ erDiagram
         decimal max_amount
         string status
     }
+
     REQUIRED_FIELDS {
         uuid id PK
         uuid service_id FK
@@ -102,6 +113,7 @@ erDiagram
         decimal total
         datetime created_at
     }
+
     BATCH_FILES {
         uuid id PK
         uuid biller_id FK
@@ -111,6 +123,7 @@ erDiagram
         string result_file
         datetime created_at
     }
+
     PAYMENTS {
         uuid id PK
         string reference UK
@@ -131,11 +144,15 @@ erDiagram
         datetime created_at
         datetime updated_at
     }
+
     IDEMPOTENCY_KEYS {
         string key PK
-        uuid payment_id FK
+        uuid customer_id FK
+        uuid payment_id FK, UK
+        string request_hash
         datetime created_at
     }
+
     PAYMENT_HISTORY_EVENTS {
         uuid id PK
         uuid payment_id FK
@@ -145,6 +162,7 @@ erDiagram
         string biller_response
         string error_code
     }
+
     RETRY_ATTEMPTS {
         uuid id PK
         uuid payment_id FK
@@ -153,19 +171,22 @@ erDiagram
         datetime executed_at
         string result
     }
+
     CALLBACKS {
         uuid id PK
         uuid payment_id FK "nullable"
+        string provider_event_id UK "nullable if unavailable"
         string reference
         string status
-        string outcome "APPLIED or DUPLICATE_IGNORED or INVALID"
+        string outcome "APPLIED, DUPLICATE_IGNORED, INVALID"
         datetime received_at
     }
+
     REFUND_REQUESTS {
         uuid id PK
         uuid payment_id FK
         uuid requested_by FK
-        uuid approved_by FK "nullable, SupportEmployee"
+        uuid approved_by FK "nullable"
         string status
         string reason
         datetime decided_at
@@ -179,12 +200,14 @@ erDiagram
         decimal min_fee
         json tiers
     }
+
     PROMOTIONS {
         uuid id PK
         uuid biller_id FK
         date start_date
         date end_date
     }
+
     LIMIT_RULES {
         uuid id PK
         string verification_level UK
@@ -198,14 +221,17 @@ erDiagram
         uuid payment_id FK
         uuid customer_id FK
         string channel "SMS, Email, Push"
+        string template_key
         string message
         int retry_count
         string status "PENDING, SENT, UNDELIVERED"
         datetime created_at
     }
+
     AUDIT_LOG_ENTRIES {
         uuid id PK
         uuid actor_user_id FK
+        string actor_type "USER or SYSTEM"
         string action
         string entity_type
         uuid entity_id
@@ -221,6 +247,7 @@ erDiagram
         date file_date
         datetime imported_at
     }
+
     SETTLEMENT_ROWS {
         uuid id PK
         uuid settlement_file_id FK
@@ -228,6 +255,7 @@ erDiagram
         decimal amount
         string status
     }
+
     RECONCILIATION_REPORTS {
         uuid id PK
         uuid settlement_file_id FK
@@ -235,6 +263,7 @@ erDiagram
         boolean no_differences
         datetime generated_at
     }
+
     RECONCILIATION_DIFFERENCES {
         uuid id PK
         uuid report_id FK
@@ -245,23 +274,32 @@ erDiagram
         boolean resolved
     }
 
+    %% USER AND ACCOUNT RELATIONSHIPS
+
     USERS ||--o| CUSTOMERS : "is a"
     USERS ||--o| AGENTS : "is an"
     USERS ||--o{ AUDIT_LOG_ENTRIES : "performs"
     CUSTOMERS ||--|| ACCOUNTS : has
     ACCOUNTS ||--o{ ACCOUNT_BLOCKS : blocks
     USERS ||--o| WALLETS : owns
+
+    %% WALLET AND FINANCIAL RELATIONSHIPS
+
     WALLETS ||--o{ LEDGER_ENTRIES : records
     WALLETS ||--o{ FUNDS_HOLDS : holds
     WALLETS ||--o{ TOP_UPS : funds
     TOP_UPS ||--|| LEDGER_ENTRIES : creates
     AGENTS |o--o{ TOP_UPS : "cash top-up by"
 
+    %% BILLER CATALOG
+
     BILLERS ||--|{ BILLER_SERVICES : offers
     BILLER_SERVICES ||--o{ REQUIRED_FIELDS : requires
     BILLER_SERVICES ||--o{ FEE_RULES : "priced by"
     BILLERS ||--o{ PROMOTIONS : discounts
     BILLERS ||--o{ BATCH_FILES : receives
+
+    %% BILL INQUIRIES AND PAYMENTS
 
     CUSTOMERS ||--o{ PAYMENTS : makes
     AGENTS |o--o{ PAYMENTS : "pays on behalf"
@@ -270,23 +308,33 @@ erDiagram
     CUSTOMERS ||--o{ BILL_INQUIRIES : runs
     BILL_INQUIRIES |o--o{ PAYMENTS : "based on"
     BATCH_FILES |o--o{ PAYMENTS : includes
+
+    %% PAYMENT PROCESSING
+
+    CUSTOMERS ||--o{ IDEMPOTENCY_KEYS : owns
     PAYMENTS ||--o| IDEMPOTENCY_KEYS : identified_by
     PAYMENTS ||--o{ PAYMENT_HISTORY_EVENTS : history
     PAYMENTS ||--o{ RETRY_ATTEMPTS : retries
     PAYMENTS |o--o{ CALLBACKS : concerns
     PAYMENTS |o--o| FUNDS_HOLDS : reserves
-    PAYMENTS |o--o{ LEDGER_ENTRIES : "relates to"
+    PAYMENTS |o--o{ LEDGER_ENTRIES : relates_to
     FUNDS_HOLDS |o--o{ LEDGER_ENTRIES : "hold movements"
+
+    %% REFUNDS
+
     PAYMENTS ||--o{ REFUND_REQUESTS : refunds
     CUSTOMERS ||--o{ REFUND_REQUESTS : requests
-    USERS |o--o{ REFUND_REQUESTS : "approves (support)"
+    USERS |o--o{ REFUND_REQUESTS : approves
+
+    %% NOTIFICATIONS AND AUDITING
 
     PAYMENTS ||--o{ NOTIFICATIONS : notifies
     CUSTOMERS ||--o{ NOTIFICATIONS : receives
 
+    %% RECONCILIATION
+
     BILLERS ||--o{ SETTLEMENT_FILES : sends
     SETTLEMENT_FILES ||--o{ SETTLEMENT_ROWS : contains
-    SETTLEMENT_FILES ||--o{ RECONCILIATION_REPORTS : "built into"
+    SETTLEMENT_FILES ||--o{ RECONCILIATION_REPORTS : produces
     RECONCILIATION_REPORTS ||--o{ RECONCILIATION_DIFFERENCES : flags
-    PAYMENTS |o--o{ RECONCILIATION_DIFFERENCES : "about"
-```
+    PAYMENTS |o--o{ RECONCILIATION_DIFFERENCES : concerns

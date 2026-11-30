@@ -1,3 +1,4 @@
+
 using Microsoft.EntityFrameworkCore;
 using PayLink.Api.Data;
 
@@ -10,11 +11,29 @@ builder.Services.AddOpenApi();
 
 var app = builder.Build();
 
+using (var scope = app.Services.CreateScope())
+{
+    var dbContext = scope.ServiceProvider.GetRequiredService<PayLinkDbContext>();
+
+    await dbContext.Database.MigrateAsync();
+}
+
 if (app.Environment.IsDevelopment())
 {
     app.MapOpenApi();
 }
 
-app.MapGet("/health", () => "PayLink is running");
+app.MapGet("/health", async (PayLinkDbContext dbContext) =>
+{
+    try
+    {
+        await dbContext.Database.CanConnectAsync();
+        return Results.Ok(new { status = "Healthy", database = "Connected" });
+    }
+    catch
+    {
+        return Results.StatusCode(503);
+    }
+});
 
 app.Run();

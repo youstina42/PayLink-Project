@@ -253,25 +253,8 @@ public sealed class AccountsAndWalletService : IAccountsAndWalletService
     {
         await EnsureCustomerReadAccessAsync(customerId, cancellationToken);
         var wallet = await GetCustomerWalletAsync(customerId, cancellationToken);
-        var entries = await _repository.Query<LedgerEntry>()
-            .AsNoTracking()
-            .Where(item => item.WalletId == wallet.Id)
-            .ToListAsync(cancellationToken);
-
-        var available = entries.Sum(entry => entry.Type.ToUpperInvariant() switch
-        {
-            "CREDIT" or "REFUND" or "RELEASE" => entry.Amount,
-            "HOLD" or "DEBIT" => -entry.Amount,
-            _ => 0m
-        });
-        var held = entries.Sum(entry => entry.Type.ToUpperInvariant() switch
-        {
-            "HOLD" => entry.Amount,
-            "RELEASE" or "CAPTURE" => -entry.Amount,
-            _ => 0m
-        });
-
-        return new WalletBalanceDto(wallet.Id, available, held, wallet.Currency);
+        var balance = await CalculateBalancesAsync(wallet.Id, cancellationToken);
+        return new WalletBalanceDto(wallet.Id, balance.Available, balance.Held, wallet.Currency);
     }
 
     public async Task ValidatePaymentAsync(
@@ -380,76 +363,104 @@ public sealed class AccountsAndWalletService : IAccountsAndWalletService
         return await _repository.ExecuteInTransactionAsync(async ct =>
         {
             var lockedWallet = await _repository.LockWalletAsync(wallet.Id, ct);
-            var payment = await _repository.Query<Payment>()
-                .SingleOrDefaultAsync(item => item.Id == request.PaymentId, ct)
-                ?? throw new InvalidOperationException("The payment does not exist.");
-            if (payment.CustomerId != request.CustomerId ||
-                payment.State is not ("Initiated" or "FundsHeld"))
-            {
-                throw new InvalidOperationException("The payment cannot be held for this customer in its current state.");
-            }
-
-            if (ActorHasRole(CustomerRole) && request.ActorUserId != request.CustomerId)
-            {
-                throw new UnauthorizedAccessException("Customers may hold funds only for their own payments.");
-            }
-
-            if (payment.AgentId is { } paymentAgentId &&
-                ActorHasRole(AgentRole) && paymentAgentId != request.ActorUserId)
-            {
-                throw new UnauthorizedAccessException("The agent is not associated with this payment.");
-            }
-
-            if (payment.AgentId is null && ActorHasRole(AgentRole))
-            {
-                throw new UnauthorizedAccessException("An agent may only hold funds for an assigned payment.");
-            }
-
-            if (payment.Total != request.Amount)
-            {
-                throw new ArgumentException("The hold amount must equal the payment total.", nameof(request));
-            }
-
-            await EnsureAccountCanSpendAsync(request.CustomerId, ct);
-            var customer = await _repository.Query<Customer>()
-                .SingleAsync(item => item.UserId == request.CustomerId, ct);
-            await ValidatePaymentLimitsAsync(customer, payment.Amount, payment.CreatedAt, payment.Id, ct);
-
-            var existingHold = await _repository.Query<FundsHold>()
-                .SingleOrDefaultAsync(item => item.PaymentId == payment.Id, ct);
+            var payment = await LoadAndValidatePaymentForHoldAsync(request, ct);
+            var existingHold = await FindExistingHoldAsync(
+                payment.Id, lockedWallet.Id, request.Amount, ct);
             if (existingHold is not null)
             {
-                if (existingHold.WalletId != lockedWallet.Id || existingHold.Amount != request.Amount)
-                {
-                    throw new IdempotencyConflictException();
-                }
-
                 return ToFundsHoldDto(existingHold);
             }
 
-            var balances = await CalculateBalancesAsync(lockedWallet.Id, ct);
-            if (balances.Available < request.Amount)
-            {
-                throw new InsufficientFundsException();
-            }
-
-            var hold = new FundsHold
-            {
-                Id = Guid.NewGuid(),
-                WalletId = lockedWallet.Id,
-                PaymentId = payment.Id,
-                Amount = request.Amount,
-                Status = "ACTIVE",
-                CreatedAt = DateTime.UtcNow
-            };
-            _repository.Add(hold);
-            var ledger = NewLedgerEntry(
-                hold.Id, lockedWallet.Id, payment.Id, hold.Id, "HOLD", request.Amount, currency, request.Reason);
-            _repository.Add(ledger);
-            AddAudit(request.ActorUserId, "FundsHeld", "FundsHold", hold.Id, request.Reason, null,
-                LedgerDetails(ledger));
-            return ToFundsHoldDto(hold);
+            return await CreateHoldAsync(request, lockedWallet, payment, currency, ct);
         }, cancellationToken);
+    }
+
+    private async Task<Payment> LoadAndValidatePaymentForHoldAsync(
+        HoldFundsRequest request,
+        CancellationToken cancellationToken)
+    {
+        var payment = await _repository.Query<Payment>()
+            .SingleOrDefaultAsync(item => item.Id == request.PaymentId, cancellationToken)
+            ?? throw new InvalidOperationException("The payment does not exist.");
+        if (payment.CustomerId != request.CustomerId ||
+            payment.State is not ("Initiated" or "FundsHeld"))
+        {
+            throw new InvalidOperationException("The payment cannot be held for this customer in its current state.");
+        }
+
+        if (ActorHasRole(CustomerRole) && request.ActorUserId != request.CustomerId)
+        {
+            throw new UnauthorizedAccessException("Customers may hold funds only for their own payments.");
+        }
+
+        if (payment.AgentId is { } paymentAgentId &&
+            ActorHasRole(AgentRole) && paymentAgentId != request.ActorUserId)
+        {
+            throw new UnauthorizedAccessException("The agent is not associated with this payment.");
+        }
+
+        if (payment.AgentId is null && ActorHasRole(AgentRole))
+        {
+            throw new UnauthorizedAccessException("An agent may only hold funds for an assigned payment.");
+        }
+
+        if (payment.Total != request.Amount)
+        {
+            throw new ArgumentException("The hold amount must equal the payment total.", nameof(request));
+        }
+
+        await EnsureAccountCanSpendAsync(request.CustomerId, cancellationToken);
+        var customer = await _repository.Query<Customer>()
+            .SingleAsync(item => item.UserId == request.CustomerId, cancellationToken);
+        await ValidatePaymentLimitsAsync(customer, payment.Amount, payment.CreatedAt, payment.Id, cancellationToken);
+        return payment;
+    }
+
+    private async Task<FundsHold?> FindExistingHoldAsync(
+        Guid paymentId,
+        Guid walletId,
+        decimal amount,
+        CancellationToken cancellationToken)
+    {
+        var hold = await _repository.Query<FundsHold>()
+            .SingleOrDefaultAsync(item => item.PaymentId == paymentId, cancellationToken);
+        if (hold is not null && (hold.WalletId != walletId || hold.Amount != amount))
+        {
+            throw new IdempotencyConflictException();
+        }
+
+        return hold;
+    }
+
+    private async Task<FundsHoldDto> CreateHoldAsync(
+        HoldFundsRequest request,
+        Wallet wallet,
+        Payment payment,
+        string currency,
+        CancellationToken cancellationToken)
+    {
+        var balances = await CalculateBalancesAsync(wallet.Id, cancellationToken);
+        if (balances.Available < request.Amount)
+        {
+            throw new InsufficientFundsException();
+        }
+
+        var hold = new FundsHold
+        {
+            Id = Guid.NewGuid(),
+            WalletId = wallet.Id,
+            PaymentId = payment.Id,
+            Amount = request.Amount,
+            Status = "ACTIVE",
+            CreatedAt = DateTime.UtcNow
+        };
+        _repository.Add(hold);
+        var ledger = NewLedgerEntry(
+            hold.Id, wallet.Id, payment.Id, hold.Id, "HOLD", request.Amount, currency, request.Reason);
+        _repository.Add(ledger);
+        AddAudit(request.ActorUserId, "FundsHeld", "FundsHold", hold.Id, request.Reason, null,
+            LedgerDetails(ledger));
+        return ToFundsHoldDto(hold);
     }
 
     public Task<WalletTransactionDto> ReleaseFundsAsync(
@@ -513,33 +524,35 @@ public sealed class AccountsAndWalletService : IAccountsAndWalletService
 
         if (request.Outcome == PaymentOutcome.ConfirmedFailure && payment.State == "Failed")
         {
-            var hold = await _repository.Query<FundsHold>()
-                .AsNoTracking()
-                .SingleOrDefaultAsync(item => item.PaymentId == payment.Id, cancellationToken);
-            if (hold is null)
-            {
-                throw new InvalidOperationException("The failed payment has no associated wallet hold.");
-            }
-
-            return await MoveHeldFundsAsync(
-                hold.Id, request.ActorUserId, reason, "RELEASED", "RELEASE", cancellationToken);
+            return await MovePaymentHoldAsync(
+                payment.Id, request.ActorUserId, reason, "RELEASED", "RELEASE", cancellationToken);
         }
 
         if (request.Outcome == PaymentOutcome.ConfirmedSuccess && payment.State == "Completed")
         {
-            var hold = await _repository.Query<FundsHold>()
-                .AsNoTracking()
-                .SingleOrDefaultAsync(item => item.PaymentId == payment.Id, cancellationToken);
-            if (hold is null)
-            {
-                throw new InvalidOperationException("The completed payment has no associated wallet hold.");
-            }
-
-            return await MoveHeldFundsAsync(
-                hold.Id, request.ActorUserId, reason, "CAPTURED", "CAPTURE", cancellationToken);
+            return await MovePaymentHoldAsync(
+                payment.Id, request.ActorUserId, reason, "CAPTURED", "CAPTURE", cancellationToken);
         }
 
         throw new InvalidOperationException("The payment outcome does not match the persisted payment state.");
+    }
+
+    private async Task<WalletTransactionDto> MovePaymentHoldAsync(
+        Guid paymentId,
+        Guid actorUserId,
+        string reason,
+        string finalHoldStatus,
+        string ledgerType,
+        CancellationToken cancellationToken)
+    {
+        var outcome = ledgerType == "RELEASE" ? "failed" : "completed";
+        var hold = await _repository.Query<FundsHold>()
+            .AsNoTracking()
+            .SingleOrDefaultAsync(item => item.PaymentId == paymentId, cancellationToken)
+            ?? throw new InvalidOperationException($"The {outcome} payment has no associated wallet hold.");
+
+        return await MoveHeldFundsAsync(
+            hold.Id, actorUserId, reason, finalHoldStatus, ledgerType, cancellationToken);
     }
 
     public async Task<RefundRequestDto> RequestRefundAsync(
@@ -862,8 +875,14 @@ public sealed class AccountsAndWalletService : IAccountsAndWalletService
         CancellationToken cancellationToken)
     {
         var entries = await _repository.Query<LedgerEntry>()
+            .AsNoTracking()
             .Where(item => item.WalletId == walletId)
             .ToListAsync(cancellationToken);
+        return CalculateBalances(entries);
+    }
+
+    private static (decimal Available, decimal Held) CalculateBalances(IEnumerable<LedgerEntry> entries)
+    {
         var available = entries.Sum(entry => entry.Type.ToUpperInvariant() switch
         {
             "CREDIT" or "REFUND" or "RELEASE" => entry.Amount,
@@ -927,7 +946,7 @@ public sealed class AccountsAndWalletService : IAccountsAndWalletService
         }
     }
 
-    private async Task<User> EnsureActorAsync(
+    private async Task EnsureActorAsync(
         Guid expectedActorId,
         CancellationToken cancellationToken,
         params string[] allowedRoles)
@@ -952,7 +971,6 @@ public sealed class AccountsAndWalletService : IAccountsAndWalletService
             throw new UnauthorizedAccessException("The authenticated actor is not authorized for this operation.");
         }
 
-        return actor;
     }
 
     private async Task<Guid> RequireAuthenticatedActorAsync(CancellationToken cancellationToken)

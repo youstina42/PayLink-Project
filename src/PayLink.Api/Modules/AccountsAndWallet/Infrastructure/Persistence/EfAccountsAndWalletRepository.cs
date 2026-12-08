@@ -22,7 +22,7 @@ public sealed class EfAccountsAndWalletRepository : IAccountsAndWalletRepository
     public void Add<TEntity>(TEntity entity) where TEntity : class =>
         _dbContext.Set<TEntity>().Add(entity);
 
-    public Task<int> SaveChangesAsync(CancellationToken cancellationToken = default) =>
+    private Task<int> SaveChangesAsync(CancellationToken cancellationToken = default) =>
         _dbContext.SaveChangesAsync(cancellationToken);
 
     public async Task<T> ExecuteInTransactionAsync<T>(
@@ -106,7 +106,7 @@ public sealed class EfAccountsAndWalletRepository : IAccountsAndWalletRepository
             return true;
         }
 
-        for (var current = exception; current is not null; current = current.InnerException!)
+        for (Exception? current = exception; current is not null; current = current.InnerException)
         {
             if (current is SqlException { Number: 1205 })
             {

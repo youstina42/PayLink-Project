@@ -1,0 +1,133 @@
+using PayLink.Api.Modules.AccountsAndWallet.Domain;
+
+namespace PayLink.Api.Modules.AccountsAndWallet.Application.DTOs;
+
+public sealed record RegisterCustomerRequest(
+    string Name,
+    string Password,
+    string Currency = "EGP");
+
+public sealed record CustomerRegistrationDto(
+    Guid CustomerId,
+    Guid AccountId,
+    Guid WalletId,
+    VerificationLevel VerificationLevel);
+
+public sealed record CustomerInformationDto(
+    Guid CustomerId,
+    string Name,
+    VerificationLevel VerificationLevel,
+    bool IsBlocked,
+    DateTime RegisteredAt);
+
+public sealed record UpgradeVerificationRequest(
+    Guid CustomerId,
+    Guid ActorUserId,
+    string Reason);
+
+public sealed record AccountStatusDto(
+    Guid AccountId,
+    Guid CustomerId,
+    bool IsBlocked);
+
+public sealed record AccountBlockRequest(
+    Guid CustomerId,
+    Guid ActorUserId,
+    string Reason,
+    DateTime? ExpiresAt = null);
+
+public sealed record WalletBalanceDto(
+    Guid WalletId,
+    decimal AvailableBalance,
+    decimal HeldBalance,
+    string Currency);
+
+public sealed record WalletTransactionDto(
+    Guid Id,
+    Guid WalletId,
+    LedgerEntryType Type,
+    decimal Amount,
+    string Currency,
+    string Reason,
+    DateTime CreatedAt,
+    Guid? PaymentId,
+    Guid? HoldId,
+    Guid? OperationId);
+
+public sealed record CreditWalletRequest(
+    Guid CustomerId,
+    Guid ActorUserId,
+    decimal Amount,
+    string Currency,
+    string Reason,
+    Guid OperationId,
+    Guid? PaymentId = null);
+
+public sealed record HoldFundsRequest(
+    Guid CustomerId,
+    Guid PaymentId,
+    Guid ActorUserId,
+    decimal Amount,
+    string Currency,
+    string Reason);
+
+public sealed record FundsHoldDto(
+    Guid HoldId,
+    Guid PaymentId,
+    decimal Amount,
+    string Status,
+    DateTime CreatedAt);
+
+public sealed record TopUpWalletRequest(
+    Guid CustomerId,
+    Guid ActorUserId,
+    decimal Amount,
+    string Currency,
+    string Reason,
+    Guid OperationId);
+
+public sealed record AgentCashTopUpRequest(
+    Guid CustomerId,
+    Guid AgentId,
+    decimal Amount,
+    string Currency,
+    string Reason,
+    Guid OperationId);
+
+public sealed record PaymentOutcomeRequest(
+    Guid PaymentId,
+    Guid ActorUserId,
+    PaymentOutcome Outcome,
+    string Reason);
+
+public sealed record RefundRequestCommand(
+    Guid CustomerId,
+    Guid PaymentId,
+    Guid ActorUserId,
+    string Reason);
+
+public sealed record ApproveRefundCommand(
+    Guid RefundRequestId,
+    Guid ApproverUserId,
+    string Reason);
+
+public sealed record RefundRequestDto(
+    Guid RefundRequestId,
+    Guid PaymentId,
+    decimal Amount,
+    RefundStatus Status,
+    Guid RequestedBy,
+    Guid? ApprovedBy,
+    DateTime? DecidedAt,
+    string Reason);
+
+public sealed record AuditLogDto(
+    Guid Id,
+    Guid ActorUserId,
+    DateTime At,
+    string Action,
+    string EntityType,
+    Guid EntityId,
+    string Reason,
+    string? OldValue,
+    string? NewValue);

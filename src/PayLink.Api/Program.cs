@@ -1,12 +1,17 @@
 
 using Microsoft.EntityFrameworkCore;
 using PayLink.Api.Data;
+using PayLink.Api.Modules.AccountsAndWallet.Application.Interfaces;
+using PayLink.Api.Modules.AccountsAndWallet.Application.Services;
+using PayLink.Api.Modules.AccountsAndWallet.Infrastructure.Persistence;
 
 var builder = WebApplication.CreateBuilder(args);
 
 builder.Services.AddDbContext<PayLinkDbContext>(options =>
     options.UseSqlServer(builder.Configuration.GetConnectionString("DefaultConnection")));
 
+builder.Services.AddScoped<IAccountsAndWalletRepository, EfAccountsAndWalletRepository>();
+builder.Services.AddScoped<IAccountsAndWalletService, AccountsAndWalletService>();
 builder.Services.AddOpenApi();
 
 var app = builder.Build();

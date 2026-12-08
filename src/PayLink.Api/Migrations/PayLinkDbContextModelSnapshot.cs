@@ -314,6 +314,9 @@ namespace PayLink.Api.Migrations
 
             modelBuilder.Entity("PayLink.Api.Data.Customer", b =>
                 {
+                    b.Property<Guid?>("RegistrationOperationId")
+                        .HasColumnType("uniqueidentifier");
+
                     b.Property<Guid>("UserId")
                         .HasColumnType("uniqueidentifier");
 
@@ -325,6 +328,10 @@ namespace PayLink.Api.Migrations
                         .HasColumnType("nvarchar(max)");
 
                     b.HasKey("UserId");
+
+                    b.HasIndex("RegistrationOperationId")
+                        .IsUnique()
+                        .HasFilter("[RegistrationOperationId] IS NOT NULL");
 
                     b.ToTable("CUSTOMERS", (string)null);
                 });

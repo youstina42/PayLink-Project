@@ -4,6 +4,7 @@ using PayLink.Api.Data;
 using PayLink.Api.Modules.AccountsAndWallet.Application.Interfaces;
 using PayLink.Api.Modules.AccountsAndWallet.Application.Services;
 using PayLink.Api.Modules.AccountsAndWallet.Infrastructure.Persistence;
+using PayLink.Api.Modules.AccountsAndWallet.Infrastructure.Security;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -12,6 +13,8 @@ builder.Services.AddDbContext<PayLinkDbContext>(options =>
 
 builder.Services.AddScoped<IAccountsAndWalletRepository, EfAccountsAndWalletRepository>();
 builder.Services.AddScoped<IAccountsAndWalletService, AccountsAndWalletService>();
+builder.Services.AddHttpContextAccessor();
+builder.Services.AddScoped<IAccountsAndWalletActorContext, HttpAccountsAndWalletActorContext>();
 builder.Services.AddOpenApi();
 
 var app = builder.Build();

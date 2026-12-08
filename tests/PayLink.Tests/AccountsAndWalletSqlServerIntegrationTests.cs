@@ -16,7 +16,7 @@ public sealed class AccountsAndWalletSqlServerIntegrationTests
         var service = CreateService(database.Context);
 
         var registration = await service.RegisterCustomerAsync(
-            new RegisterCustomerRequest("SQL test customer", "test-password"));
+            new RegisterCustomerRequest("SQL test customer", "test-password", "EGP", Guid.NewGuid()));
 
         var customer = await database.Context.Customers
             .SingleAsync(item => item.UserId == registration.CustomerId);
@@ -35,13 +35,15 @@ public sealed class AccountsAndWalletSqlServerIntegrationTests
     {
         await using var database = await IsolatedSqlServerDatabase.CreateAsync();
         var customer = await AccountsAndWalletTestData.CreateCustomerAsync(database.Context);
+        var actorContext = new TestAccountsAndWalletActorContext();
+        actorContext.Authenticate(customer.UserId, "Customer");
         var payment = await AccountsAndWalletTestData.CreatePaymentAsync(
-            database.Context, customer.UserId, "FundsHeld");
+            database.Context, customer.UserId, "FundsHeld", 30m);
         await AccountsAndWalletTestData.AddCreditAsync(database.Context, customer.WalletId, 120m);
         await AccountsAndWalletTestData.CreateActiveHoldAsync(
             database.Context, customer.WalletId, payment.Id, 30m);
 
-        var balance = await CreateService(database.Context).GetWalletBalanceAsync(customer.UserId);
+        var balance = await CreateService(database.Context, actorContext).GetWalletBalanceAsync(customer.UserId);
 
         Assert.Equal(90m, balance.AvailableBalance);
         Assert.Equal(30m, balance.HeldBalance);
@@ -52,18 +54,20 @@ public sealed class AccountsAndWalletSqlServerIntegrationTests
     {
         await using var database = await IsolatedSqlServerDatabase.CreateAsync();
         var customer = await AccountsAndWalletTestData.CreateCustomerAsync(database.Context);
+        var actorContext = new TestAccountsAndWalletActorContext();
+        actorContext.Authenticate(customer.UserId, "Customer");
         await AccountsAndWalletTestData.AddCreditAsync(database.Context, customer.WalletId, 100m);
         var paymentIds = new List<Guid>();
         for (var index = 0; index < 10; index++)
         {
             paymentIds.Add((await AccountsAndWalletTestData.CreatePaymentAsync(
-                database.Context, customer.UserId, "FundsHeld")).Id);
+                database.Context, customer.UserId, "Initiated", 15m)).Id);
         }
 
         var outcomes = await Task.WhenAll(paymentIds.Select(async paymentId =>
         {
             await using var context = database.CreateContext();
-            var service = CreateService(context);
+            var service = CreateService(context, actorContext);
             try
             {
                 await service.HoldFundsAsync(new HoldFundsRequest(
@@ -82,13 +86,32 @@ public sealed class AccountsAndWalletSqlServerIntegrationTests
         }));
 
         await using var verificationContext = database.CreateContext();
-        var balance = await CreateService(verificationContext).GetWalletBalanceAsync(customer.UserId);
+        var balance = await CreateService(verificationContext, actorContext).GetWalletBalanceAsync(customer.UserId);
+        var holds = await verificationContext.FundsHolds
+            .AsNoTracking()
+            .Where(item => item.WalletId == customer.WalletId)
+            .ToListAsync();
+        var ledgerEntries = await verificationContext.LedgerEntries
+            .AsNoTracking()
+            .Where(item => item.WalletId == customer.WalletId)
+            .ToListAsync();
 
         Assert.Equal(6, outcomes.Count(held => held));
-        Assert.True(balance.AvailableBalance >= 0m);
-        Assert.True(balance.HeldBalance <= 100m);
+        Assert.Equal(4, outcomes.Count(held => !held));
+        Assert.Equal(10m, balance.AvailableBalance);
+        Assert.Equal(90m, balance.HeldBalance);
+        Assert.Equal(6, holds.Count);
+        Assert.All(holds, hold => Assert.Equal("ACTIVE", hold.Status));
+        Assert.Equal(1, ledgerEntries.Count(entry => entry.Type == "CREDIT"));
+        Assert.Equal(6, ledgerEntries.Count(entry => entry.Type == "HOLD"));
+        Assert.Equal(90m, ledgerEntries.Where(entry => entry.Type == "HOLD").Sum(entry => entry.Amount));
     }
 
-    private static AccountsAndWalletService CreateService(PayLinkDbContext dbContext) =>
-        new(new EfAccountsAndWalletRepository(dbContext));
+    private static AccountsAndWalletService CreateService(
+        PayLinkDbContext dbContext,
+        TestAccountsAndWalletActorContext? actorContext = null)
+    {
+        actorContext ??= new TestAccountsAndWalletActorContext();
+        return new AccountsAndWalletService(new EfAccountsAndWalletRepository(dbContext), actorContext);
+    }
 }

@@ -77,6 +77,10 @@ public class PayLinkDbContext : DbContext
 
         // Primary keys
         modelBuilder.Entity<Customer>().HasKey(x => x.UserId);
+        modelBuilder.Entity<Customer>()
+            .HasIndex(x => x.RegistrationOperationId)
+            .IsUnique()
+            .HasFilter("[RegistrationOperationId] IS NOT NULL");
         modelBuilder.Entity<Agent>().HasKey(x => x.UserId);
         modelBuilder.Entity<IdempotencyKey>().HasKey(x => x.Key);
 

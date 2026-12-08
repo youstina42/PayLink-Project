@@ -2,10 +2,15 @@ using PayLink.Api.Modules.AccountsAndWallet.Domain;
 
 namespace PayLink.Api.Modules.AccountsAndWallet.Application.DTOs;
 
+/// <summary>Details required to register a customer.</summary>
+/// <param name="RegistrationOperationId">
+/// Idempotency key for this registration request; it is not a customer identity.
+/// </param>
 public sealed record RegisterCustomerRequest(
     string Name,
     string Password,
-    string Currency = "EGP");
+    string Currency,
+    Guid RegistrationOperationId);
 
 public sealed record CustomerRegistrationDto(
     Guid CustomerId,
@@ -131,3 +136,8 @@ public sealed record AuditLogDto(
     string Reason,
     string? OldValue,
     string? NewValue);
+
+public sealed record PaymentLimitCheckRequest(
+    Guid CustomerId,
+    decimal Amount,
+    DateTime? AtUtc = null);

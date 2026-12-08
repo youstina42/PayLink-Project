@@ -28,6 +28,10 @@ public interface IAccountsAndWalletService
         Guid customerId,
         CancellationToken cancellationToken = default);
 
+    Task ValidatePaymentAsync(
+        PaymentLimitCheckRequest request,
+        CancellationToken cancellationToken = default);
+
     Task<IReadOnlyList<WalletTransactionDto>> GetTransactionHistoryAsync(
         Guid customerId,
         CancellationToken cancellationToken = default);

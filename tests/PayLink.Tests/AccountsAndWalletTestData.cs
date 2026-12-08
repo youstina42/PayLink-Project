@@ -1,3 +1,4 @@
+using Microsoft.EntityFrameworkCore;
 using PayLink.Api.Data;
 
 namespace PayLink.Tests;
@@ -46,9 +47,47 @@ internal static class AccountsAndWalletTestData
             OwnerType = "CUSTOMER",
             Currency = "EGP"
         });
+        if (!await dbContext.LimitRules.AnyAsync(item => item.VerificationLevel == "Basic"))
+        {
+            dbContext.LimitRules.Add(new LimitRule
+            {
+                Id = Guid.NewGuid(),
+                VerificationLevel = "Basic",
+                MinPayment = 5m,
+                MaxPayment = 10000m,
+                DailyLimit = 5000m
+            });
+        }
+
+        if (!await dbContext.LimitRules.AnyAsync(item => item.VerificationLevel == "Verified"))
+        {
+            dbContext.LimitRules.Add(new LimitRule
+            {
+                Id = Guid.NewGuid(),
+                VerificationLevel = "Verified",
+                MinPayment = 5m,
+                MaxPayment = 10000m,
+                DailyLimit = 30000m
+            });
+        }
 
         await dbContext.SaveChangesAsync();
         return new CustomerFixture(userId, accountId, walletId);
+    }
+
+    public static async Task<Guid> CreateSupportActorAsync(PayLinkDbContext dbContext)
+    {
+        var userId = Guid.NewGuid();
+        dbContext.Users.Add(new User
+        {
+            Id = userId,
+            Name = "Test support employee",
+            Role = "Support",
+            PasswordHash = "test-hash",
+            CreatedAt = DateTime.UtcNow
+        });
+        await dbContext.SaveChangesAsync();
+        return userId;
     }
 
     public static async Task<AgentFixture> CreateAgentAsync(PayLinkDbContext dbContext)
@@ -75,7 +114,8 @@ internal static class AccountsAndWalletTestData
     public static async Task<PaymentFixture> CreatePaymentAsync(
         PayLinkDbContext dbContext,
         Guid customerId,
-        string state)
+        string state,
+        decimal total = 40m)
     {
         var billerId = Guid.NewGuid();
         var serviceId = Guid.NewGuid();
@@ -107,9 +147,9 @@ internal static class AccountsAndWalletTestData
             Reference = $"TEST-{Guid.NewGuid():N}",
             CustomerId = customerId,
             ServiceId = serviceId,
-            Amount = 40m,
+            Amount = total,
             Fee = 0m,
-            Total = 40m,
+            Total = total,
             CommissionAmount = 0m,
             State = state,
             MinAmountSnapshot = 1m,

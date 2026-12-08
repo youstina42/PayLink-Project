@@ -49,6 +49,14 @@ public sealed class AccountsAndWalletServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task Registration_rejects_unsupported_currency()
+    {
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            _service.RegisterCustomerAsync(
+                new RegisterCustomerRequest("Customer", "test-password", "USD", Guid.NewGuid())));
+    }
+
+    [Fact]
     public async Task Registration_rejects_reuse_of_a_registration_operation_id()
     {
         var request = RegistrationRequest();
@@ -422,6 +430,21 @@ public sealed class AccountsAndWalletServiceTests : IDisposable
 
         Assert.Equal(LedgerEntryType.Credit, result.Type);
         Assert.Equal(200m, result.Amount);
+    }
+
+    [Fact]
+    public async Task Agent_cash_top_up_rejects_unsupported_requested_currency()
+    {
+        var customer = await CreateCustomerAsync();
+        var agent = await AccountsAndWalletTestData.CreateAgentAsync(_dbContext);
+        _actorContext.Authenticate(agent.UserId, "Agent");
+        var request = new AgentCashTopUpRequest(
+            customer.UserId, agent.UserId, 200m, "USD", "Cash received", Guid.NewGuid());
+
+        await Assert.ThrowsAsync<ArgumentException>(() => _service.TopUpByAgentCashAsync(request));
+
+        Assert.Empty(await _dbContext.LedgerEntries.ToListAsync());
+        Assert.Empty(await _dbContext.TopUps.ToListAsync());
     }
 
     [Fact]

@@ -12,6 +12,7 @@ public sealed class AccountsAndWalletService : IAccountsAndWalletService
 {
     private const string CustomerRole = "Customer";
     private const string AgentRole = "Agent";
+    private const string SupportedCurrency = "EGP";
     private static readonly string[] PrivilegedRoles = ["Admin", "Support", "SupportEmployee"];
     private readonly IAccountsAndWalletRepository _repository;
     private readonly IAccountsAndWalletActorContext _actorContext;
@@ -499,7 +500,7 @@ public sealed class AccountsAndWalletService : IAccountsAndWalletService
             request.AgentId,
             request.AgentId,
             request.Amount,
-            "EGP",
+            request.Currency,
             request.Reason,
             request.OperationId,
             "AGENT_CASH",
@@ -1118,6 +1119,11 @@ public sealed class AccountsAndWalletService : IAccountsAndWalletService
         if (normalized.Length != 3 || normalized.Any(character => character is < 'A' or > 'Z'))
         {
             throw new ArgumentException("Currency must be a three-letter ISO currency code.", nameof(currency));
+        }
+
+        if (!string.Equals(normalized, SupportedCurrency, StringComparison.Ordinal))
+        {
+            throw new ArgumentException($"PayLink supports {SupportedCurrency} only.", nameof(currency));
         }
 
         return normalized;

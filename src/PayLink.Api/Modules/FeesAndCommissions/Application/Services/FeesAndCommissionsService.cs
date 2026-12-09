@@ -1,0 +1,584 @@
+using System.Text.Json;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Data.SqlClient;
+using PayLink.Api.Data;
+using PayLink.Api.Modules.AccountsAndWallet.Application.Interfaces;
+using PayLink.Api.Modules.FeesAndCommissions.Application.DTOs;
+using PayLink.Api.Modules.FeesAndCommissions.Application.Interfaces;
+using PayLink.Api.Modules.FeesAndCommissions.Domain;
+
+namespace PayLink.Api.Modules.FeesAndCommissions.Application.Services;
+
+public sealed class FeesAndCommissionsService : IFeesAndCommissionsService
+{
+    private const string Currency = "EGP";
+    private const string CommissionLedgerType = "COMMISSION";
+    private const decimal AgentCommissionRate = 0.40m;
+
+    private readonly IFeesAndCommissionsRepository _repository;
+    private readonly IAccountsAndWalletActorContext _actorContext;
+    private readonly IAccountsAndWalletRepository _walletRepository;
+    private readonly IReadOnlyDictionary<FeeRuleType, IFeeCalculationStrategy> _strategies;
+    private readonly TimeProvider _timeProvider;
+
+    public FeesAndCommissionsService(
+        IFeesAndCommissionsRepository repository,
+        IAccountsAndWalletActorContext actorContext,
+        IEnumerable<IFeeCalculationStrategy> strategies,
+        IAccountsAndWalletRepository walletRepository,
+        TimeProvider timeProvider)
+    {
+        _repository = repository ?? throw new ArgumentNullException(nameof(repository));
+        _actorContext = actorContext ?? throw new ArgumentNullException(nameof(actorContext));
+        _walletRepository = walletRepository ?? throw new ArgumentNullException(nameof(walletRepository));
+        _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
+        ArgumentNullException.ThrowIfNull(strategies);
+        _strategies = strategies.ToDictionary(strategy => strategy.RuleType);
+    }
+
+    public async Task<FeeCalculationResult> CalculateFeeAsync(
+        FeeCalculationRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        FeeConfigurationValidation.ValidatePaymentAmount(request.PaymentAmount);
+        var evaluatedAt = _timeProvider.GetUtcNow();
+        return await CalculateFeeAtAsync(
+            request.ServiceId,
+            request.PaymentAmount,
+            evaluatedAt,
+            cancellationToken);
+    }
+
+    public async Task<FeeQuoteResult> CalculateFeeQuoteAsync(
+        FeeCalculationRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        FeeConfigurationValidation.ValidatePaymentAmount(request.PaymentAmount);
+        var quotedAt = _timeProvider.GetUtcNow();
+        var calculation = await CalculateFeeAtAsync(
+            request.ServiceId,
+            request.PaymentAmount,
+            quotedAt,
+            cancellationToken);
+        return new FeeQuoteResult(
+            calculation.ServiceId,
+            calculation.PaymentAmount,
+            calculation.Fee,
+            calculation.Currency,
+            calculation.FeeRuleId,
+            calculation.PromotionId,
+            quotedAt.UtcDateTime);
+    }
+
+    public async Task<FeeRuleDto> ProvisionFeeRuleIfMissingAsync(
+        FeeRuleProvisioningRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        var configuration = new FeeRuleConfiguration(
+            request.Type, request.Value, request.MinimumFee, request.Tiers);
+        ValidateFeeRuleConfiguration(configuration);
+
+        return await _walletRepository.ExecuteInTransactionAsync(async ct =>
+        {
+            await EnsureTrustedProcessingActorAsync(ct);
+            await EnsureActiveServiceAsync(request.ServiceId, ct);
+            var rules = await _repository.Query<FeeRule>()
+                .Where(rule => rule.ServiceId == request.ServiceId)
+                .ToListAsync(ct);
+            if (rules.Count > 1)
+            {
+                throw new InvalidOperationException(
+                    "The service has multiple fee rules; resolve the configuration before provisioning.");
+            }
+
+            if (rules.Count == 1)
+            {
+                return ToFeeRuleDto(rules[0]);
+            }
+
+            var feeRule = new FeeRule
+            {
+                Id = Guid.NewGuid(),
+                ServiceId = request.ServiceId,
+                Type = request.Type.ToString(),
+                Value = request.Value,
+                MinFee = request.MinimumFee,
+                Tiers = request.Tiers
+            };
+            _repository.Add(feeRule);
+            return ToFeeRuleDto(feeRule);
+        }, cancellationToken);
+    }
+
+    public async Task<FeeRuleDto> UpdateFeeRuleAsync(
+        UpdateFeeRuleRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        var configuration = new FeeRuleConfiguration(
+            request.Type, request.Value, request.MinimumFee, request.Tiers);
+
+        return await _walletRepository.ExecuteInTransactionAsync(async ct =>
+        {
+            var actor = await EnsureAdministratorAsync(request.ActorUserId, ct);
+            var reason = RequiredText(request.Reason, nameof(request.Reason));
+            ValidateFeeRuleConfiguration(configuration);
+            var rule = await _repository.Query<FeeRule>()
+                .SingleOrDefaultAsync(item => item.Id == request.FeeRuleId, ct)
+                ?? throw new InvalidOperationException("The fee rule does not exist.");
+            await EnsureActiveServiceAsync(rule.ServiceId, ct);
+
+            var otherRules = await _repository.Query<FeeRule>()
+                .CountAsync(item => item.ServiceId == rule.ServiceId && item.Id != rule.Id, ct);
+            if (otherRules != 0)
+            {
+                throw new InvalidOperationException(
+                    "The service has multiple fee rules; resolve the configuration before updating it.");
+            }
+
+            var oldValue = SerializeFeeRule(rule);
+            rule.Type = request.Type.ToString();
+            rule.Value = request.Value;
+            rule.MinFee = request.MinimumFee;
+            rule.Tiers = request.Tiers;
+            var newValue = SerializeFeeRule(rule);
+            _repository.Add(new AuditLogEntry
+            {
+                Id = Guid.NewGuid(),
+                ActorUserId = actor.Id,
+                ActorType = "USER",
+                Action = "FeeRuleUpdated",
+                EntityType = "FeeRule",
+                EntityId = rule.Id,
+                Why = reason,
+                OldValue = oldValue,
+                NewValue = newValue,
+                At = _timeProvider.GetUtcNow().UtcDateTime
+            });
+
+            return ToFeeRuleDto(rule);
+        }, cancellationToken);
+    }
+
+    public async Task<AgentCommissionResult?> ProcessAgentCommissionAsync(
+        Guid paymentId,
+        CancellationToken cancellationToken = default)
+    {
+        if (paymentId == Guid.Empty)
+        {
+            throw new ArgumentException("Payment ID is required.", nameof(paymentId));
+        }
+
+        try
+        {
+            return await _walletRepository.ExecuteInTransactionAsync(
+                ct => ProcessAgentCommissionInTransactionAsync(paymentId, ct),
+                cancellationToken);
+        }
+        catch (DbUpdateException exception) when (IsUniqueConstraintViolation(exception))
+        {
+            var existing = await ReadCommissionAfterUniqueConflictAsync(paymentId, cancellationToken);
+            if (existing is null)
+            {
+                throw;
+            }
+
+            return existing;
+        }
+    }
+
+    private async Task<AgentCommissionResult?> ProcessAgentCommissionInTransactionAsync(
+        Guid paymentId,
+        CancellationToken cancellationToken)
+    {
+        var actor = await EnsureTrustedProcessingActorAsync(cancellationToken);
+        var payment = await _repository.Query<Payment>()
+            .SingleOrDefaultAsync(item => item.Id == paymentId, cancellationToken)
+            ?? throw new InvalidOperationException("The payment does not exist.");
+        if (!string.Equals(payment.State, "Completed", StringComparison.OrdinalIgnoreCase) ||
+            payment.AgentId is not { } agentId)
+        {
+            return null;
+        }
+
+        if (payment.Fee < 0m || decimal.Round(payment.Fee, 2) != payment.Fee)
+        {
+            throw new InvalidOperationException("The persisted payment fee is invalid.");
+        }
+
+        var agentExists = await _repository.Query<Agent>()
+            .AnyAsync(item => item.UserId == agentId, cancellationToken);
+        if (!agentExists)
+        {
+            throw new InvalidOperationException("The payment agent does not exist.");
+        }
+
+        var wallet = await _repository.Query<Wallet>()
+            .AsNoTracking()
+            .SingleOrDefaultAsync(
+                item => item.OwnerUserId == agentId && item.OwnerType == "AGENT",
+                cancellationToken)
+            ?? throw new InvalidOperationException("The agent wallet does not exist.");
+        var lockedWallet = await _walletRepository.LockWalletAsync(wallet.Id, cancellationToken);
+        if (!string.Equals(lockedWallet.Currency, Currency, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException("Agent commission wallets must use EGP.");
+        }
+
+        var commission = FeeConfigurationValidation.RoundMoney(payment.Fee * AgentCommissionRate);
+        var existing = await _repository.Query<AgentCommission>()
+            .AsNoTracking()
+            .SingleOrDefaultAsync(item => item.PaymentId == payment.Id, cancellationToken);
+        if (existing is not null)
+        {
+            return EnsureExistingCommission(existing, payment, agentId);
+        }
+
+        if (payment.CommissionAmount != 0m)
+        {
+            throw new InvalidOperationException(
+                "A commission amount exists without its idempotency record; reconcile the payment before retrying.");
+        }
+
+        return RecordAgentCommission(payment, agentId, lockedWallet, actor, commission);
+    }
+
+    private async Task<AgentCommissionResult?> ReadCommissionAfterUniqueConflictAsync(
+        Guid paymentId,
+        CancellationToken cancellationToken)
+    {
+        _walletRepository.ClearTracking();
+        var existing = await _repository.Query<AgentCommission>()
+            .AsNoTracking()
+            .SingleOrDefaultAsync(item => item.PaymentId == paymentId, cancellationToken);
+        if (existing is null)
+        {
+            return null;
+        }
+
+        var payment = await _repository.Query<Payment>()
+            .AsNoTracking()
+            .SingleAsync(item => item.Id == paymentId, cancellationToken);
+        if (payment.AgentId is not { } agentId)
+        {
+            throw new InvalidOperationException("The persisted payment is not an agent payment.");
+        }
+
+        return EnsureExistingCommission(existing, payment, agentId);
+    }
+
+    private AgentCommissionResult RecordAgentCommission(
+        Payment payment,
+        Guid agentId,
+        Wallet wallet,
+        User actor,
+        decimal commission)
+    {
+        Guid? ledgerEntryId = null;
+        if (commission > 0m)
+        {
+            var ledgerEntry = new LedgerEntry
+            {
+                Id = Guid.NewGuid(),
+                WalletId = wallet.Id,
+                PaymentId = payment.Id,
+                Type = CommissionLedgerType,
+                Amount = commission,
+                Currency = wallet.Currency,
+                Reason = $"Agent commission for completed payment {payment.Reference}",
+                CreatedAt = _timeProvider.GetUtcNow().UtcDateTime
+            };
+            ledgerEntryId = ledgerEntry.Id;
+            _repository.Add(ledgerEntry);
+        }
+
+        payment.CommissionAmount = commission;
+        _repository.Add(new AgentCommission
+        {
+            PaymentId = payment.Id,
+            AgentId = agentId,
+            LedgerEntryId = ledgerEntryId,
+            Amount = commission,
+            CreatedAt = _timeProvider.GetUtcNow().UtcDateTime
+        });
+        _repository.Add(new AuditLogEntry
+        {
+            Id = Guid.NewGuid(),
+            ActorUserId = actor.Id,
+            ActorType = string.Equals(actor.Role, "System", StringComparison.OrdinalIgnoreCase)
+                ? "SYSTEM"
+                : "USER",
+            Action = commission > 0m ? "AgentCommissionCredited" : "AgentCommissionRecorded",
+            EntityType = commission > 0m ? "LedgerEntry" : "AgentCommission",
+            EntityId = ledgerEntryId ?? payment.Id,
+            Why = "Commission for a completed agent payment.",
+            OldValue = null,
+            NewValue = JsonSerializer.Serialize(new
+            {
+                payment.Id,
+                AgentId = agentId,
+                Fee = payment.Fee,
+                Commission = commission,
+                WalletId = wallet.Id,
+                LedgerEntryId = ledgerEntryId
+            }),
+            At = _timeProvider.GetUtcNow().UtcDateTime
+        });
+
+        return new AgentCommissionResult(
+            payment.Id, agentId, payment.Fee, commission, ledgerEntryId);
+    }
+
+    private async Task<FeeCalculationResult> CalculateFeeAtAsync(
+        Guid serviceId,
+        decimal paymentAmount,
+        DateTimeOffset evaluatedAt,
+        CancellationToken cancellationToken)
+    {
+        if (serviceId == Guid.Empty)
+        {
+            throw new ArgumentException("Service ID is required.", nameof(serviceId));
+        }
+
+        var (service, biller) = await GetActiveServiceAsync(serviceId, cancellationToken);
+        if (service.MinAmount < 0m || service.MaxAmount < service.MinAmount)
+        {
+            throw new InvalidOperationException("The biller service has invalid amount limits.");
+        }
+        if (paymentAmount < service.MinAmount || paymentAmount > service.MaxAmount)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(paymentAmount),
+                "Payment amount is outside the active biller service limits.");
+        }
+
+        var feeRules = await _repository.Query<FeeRule>()
+            .AsNoTracking()
+            .Where(item => item.ServiceId == serviceId)
+            .ToListAsync(cancellationToken);
+        if (feeRules.Count == 0)
+        {
+            throw new InvalidOperationException("No fee rule is configured for the biller service.");
+        }
+
+        if (feeRules.Count != 1)
+        {
+            throw new InvalidOperationException("Multiple fee rules are configured for the biller service.");
+        }
+
+        var rule = ToRuleConfiguration(feeRules[0]);
+        var normalStrategy = GetStrategy(rule.Type);
+        normalStrategy.ValidateConfiguration(rule);
+
+        var today = DateOnly.FromDateTime(evaluatedAt.UtcDateTime);
+        var promotion = await GetApplicablePromotionAsync(biller.Id, today, cancellationToken);
+        var strategy = promotion is null
+            ? normalStrategy
+            : GetStrategy(FeeRuleType.Promotional);
+        var fee = strategy.Calculate(new FeeCalculationContext(
+            paymentAmount,
+            rule,
+            promotion is not null));
+        return new FeeCalculationResult(
+            serviceId,
+            paymentAmount,
+            fee,
+            Currency,
+            feeRules[0].Id,
+            promotion?.Id);
+    }
+
+    private async Task EnsureActiveServiceAsync(Guid serviceId, CancellationToken cancellationToken)
+    {
+        _ = await GetActiveServiceAsync(serviceId, cancellationToken);
+    }
+
+    private async Task<(BillerService Service, Biller Biller)> GetActiveServiceAsync(
+        Guid serviceId,
+        CancellationToken cancellationToken)
+    {
+        var result = await _repository.Query<BillerService>()
+            .AsNoTracking()
+            .Join(
+                _repository.Query<Biller>().AsNoTracking(),
+                service => service.BillerId,
+                biller => biller.Id,
+                (service, biller) => new { Service = service, Biller = biller })
+            .SingleOrDefaultAsync(item => item.Service.Id == serviceId, cancellationToken)
+            ?? throw new InvalidOperationException("The biller service or its biller does not exist.");
+        if (!string.Equals(result.Service.Status, "ACTIVE", StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(result.Biller.Status, "ACTIVE", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException("The biller service or its biller is inactive.");
+        }
+
+        return (result.Service, result.Biller);
+    }
+
+    private async Task<Promotion?> GetApplicablePromotionAsync(
+        Guid billerId,
+        DateOnly today,
+        CancellationToken cancellationToken)
+    {
+        var promotions = await _repository.Query<Promotion>()
+            .AsNoTracking()
+            .Where(item => item.BillerId == billerId &&
+                           item.StartDate <= today &&
+                           item.EndDate >= today)
+            .ToListAsync(cancellationToken);
+        if (promotions.Count > 1)
+        {
+            throw new InvalidOperationException(
+                "Multiple active promotions are configured for the biller.");
+        }
+
+        return promotions.SingleOrDefault();
+    }
+
+    private async Task<User> EnsureAdministratorAsync(
+        Guid expectedActorId,
+        CancellationToken cancellationToken)
+    {
+        var actorId = RequireAuthenticatedActor();
+        if (actorId != expectedActorId)
+        {
+            throw new UnauthorizedAccessException("The supplied actor ID does not match the authenticated actor.");
+        }
+
+        var actor = await _repository.Query<User>()
+            .AsNoTracking()
+            .SingleOrDefaultAsync(item => item.Id == actorId, cancellationToken)
+            ?? throw new UnauthorizedAccessException("The authenticated administrator does not exist.");
+        if (!string.Equals(actor.Role, "Admin", StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(_actorContext.Role, actor.Role, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new UnauthorizedAccessException("An authenticated administrator is required.");
+        }
+
+        return actor;
+    }
+
+    private async Task<User> EnsureTrustedProcessingActorAsync(CancellationToken cancellationToken)
+    {
+        var actorId = RequireAuthenticatedActor();
+        var actor = await _repository.Query<User>()
+            .AsNoTracking()
+            .SingleOrDefaultAsync(item => item.Id == actorId, cancellationToken)
+            ?? throw new UnauthorizedAccessException("The authenticated processing actor does not exist.");
+        if (!string.Equals(actor.Role, _actorContext.Role, StringComparison.OrdinalIgnoreCase) ||
+            !(string.Equals(actor.Role, "System", StringComparison.OrdinalIgnoreCase) ||
+              string.Equals(actor.Role, "Admin", StringComparison.OrdinalIgnoreCase)))
+        {
+            throw new UnauthorizedAccessException("A trusted payment-processing actor is required.");
+        }
+
+        return actor;
+    }
+
+    private Guid RequireAuthenticatedActor()
+    {
+        if (!_actorContext.IsAuthenticated ||
+            _actorContext.UserId is not { } actorId ||
+            actorId == Guid.Empty)
+        {
+            throw new UnauthorizedAccessException("An authenticated actor is required.");
+        }
+
+        return actorId;
+    }
+
+    private IFeeCalculationStrategy GetStrategy(FeeRuleType type) =>
+        _strategies.TryGetValue(type, out var strategy)
+            ? strategy
+            : throw new InvalidOperationException($"No fee calculation strategy is registered for {type}.");
+
+    private void ValidateFeeRuleConfiguration(FeeRuleConfiguration configuration)
+    {
+        if (!Enum.IsDefined(configuration.Type) || configuration.Type == FeeRuleType.Promotional)
+        {
+            throw new ArgumentException("The fee rule type is invalid.", nameof(configuration));
+        }
+
+        GetStrategy(configuration.Type).ValidateConfiguration(configuration);
+    }
+
+    private static FeeRuleConfiguration ToRuleConfiguration(FeeRule feeRule)
+    {
+        if (!Enum.TryParse<FeeRuleType>(feeRule.Type, true, out var type) ||
+            !Enum.IsDefined(type) ||
+            type == FeeRuleType.Promotional)
+        {
+            throw new InvalidOperationException("The persisted fee rule type is invalid.");
+        }
+
+        return new FeeRuleConfiguration(type, feeRule.Value, feeRule.MinFee, feeRule.Tiers);
+    }
+
+    private static FeeRuleDto ToFeeRuleDto(FeeRule rule)
+    {
+        var configuration = ToRuleConfiguration(rule);
+        return new FeeRuleDto(
+            rule.Id,
+            rule.ServiceId,
+            configuration.Type,
+            rule.Value,
+            rule.MinFee,
+            rule.Tiers);
+    }
+
+    private static string SerializeFeeRule(FeeRule rule) =>
+        JsonSerializer.Serialize(new
+        {
+            rule.Type,
+            rule.Value,
+            rule.MinFee,
+            rule.Tiers
+        });
+
+    private static AgentCommissionResult EnsureExistingCommission(
+        AgentCommission commission,
+        Payment payment,
+        Guid agentId)
+    {
+        if (commission.AgentId != agentId ||
+            commission.Amount != payment.CommissionAmount ||
+            commission.Amount != FeeConfigurationValidation.RoundMoney(payment.Fee * AgentCommissionRate))
+        {
+            throw new InvalidOperationException(
+                "The existing commission record conflicts with the persisted payment.");
+        }
+
+        return new AgentCommissionResult(
+            payment.Id,
+            agentId,
+            payment.Fee,
+            commission.Amount,
+            commission.LedgerEntryId);
+    }
+
+    private static string RequiredText(string value, string parameterName)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            throw new ArgumentException("A non-empty reason is required.", parameterName);
+        }
+
+        return value.Trim();
+    }
+
+    private static bool IsUniqueConstraintViolation(DbUpdateException exception)
+    {
+        for (Exception? current = exception; current is not null; current = current.InnerException)
+        {
+            if (current is SqlException { Number: 2601 or 2627 })
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+}

@@ -16,6 +16,7 @@ public class Customer
     public Guid UserId { get; set; }
     public string VerificationLevel { get; set; } = string.Empty;
     public DateTime RegisteredAt { get; set; }
+    public Guid? RegistrationOperationId { get; set; }
 }
 
 // 3. AGENTS
@@ -170,6 +171,15 @@ public class Payment
     public decimal MaxAmountSnapshot { get; set; }
     public DateTime CreatedAt { get; set; }
     public DateTime UpdatedAt { get; set; }
+}
+
+public class AgentCommission
+{
+    public Guid PaymentId { get; set; }
+    public Guid AgentId { get; set; }
+    public Guid? LedgerEntryId { get; set; }
+    public decimal Amount { get; set; }
+    public DateTime CreatedAt { get; set; }
 }
 
 // 16. IDEMPOTENCY_KEYS

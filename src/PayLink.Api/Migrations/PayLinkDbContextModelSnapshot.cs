@@ -87,6 +87,35 @@ namespace PayLink.Api.Migrations
                     b.ToTable("AGENTS", (string)null);
                 });
 
+            modelBuilder.Entity("PayLink.Api.Data.AgentCommission", b =>
+                {
+                    b.Property<Guid>("PaymentId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("AgentId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<decimal>("Amount")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("decimal(18,2)");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<Guid?>("LedgerEntryId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.HasKey("PaymentId");
+
+                    b.HasIndex("AgentId");
+
+                    b.HasIndex("LedgerEntryId")
+                        .IsUnique()
+                        .HasFilter("[LedgerEntryId] IS NOT NULL");
+
+                    b.ToTable("AGENT_COMMISSIONS", (string)null);
+                });
+
             modelBuilder.Entity("PayLink.Api.Data.AuditLogEntry", b =>
                 {
                     b.Property<Guid>("Id")
@@ -320,11 +349,18 @@ namespace PayLink.Api.Migrations
                     b.Property<DateTime>("RegisteredAt")
                         .HasColumnType("datetime2");
 
+                    b.Property<Guid?>("RegistrationOperationId")
+                        .HasColumnType("uniqueidentifier");
+
                     b.Property<string>("VerificationLevel")
                         .IsRequired()
                         .HasColumnType("nvarchar(max)");
 
                     b.HasKey("UserId");
+
+                    b.HasIndex("RegistrationOperationId")
+                        .IsUnique()
+                        .HasFilter("[RegistrationOperationId] IS NOT NULL");
 
                     b.ToTable("CUSTOMERS", (string)null);
                 });
@@ -356,7 +392,8 @@ namespace PayLink.Api.Migrations
 
                     b.HasKey("Id");
 
-                    b.HasIndex("ServiceId");
+                    b.HasIndex("ServiceId")
+                        .IsUnique();
 
                     b.ToTable("FEE_RULES", (string)null);
                 });
@@ -998,6 +1035,26 @@ namespace PayLink.Api.Migrations
                     b.HasOne("PayLink.Api.Data.User", null)
                         .WithOne()
                         .HasForeignKey("PayLink.Api.Data.Agent", "UserId")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("PayLink.Api.Data.AgentCommission", b =>
+                {
+                    b.HasOne("PayLink.Api.Data.Agent", null)
+                        .WithMany()
+                        .HasForeignKey("AgentId")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .IsRequired();
+
+                    b.HasOne("PayLink.Api.Data.LedgerEntry", null)
+                        .WithOne()
+                        .HasForeignKey("PayLink.Api.Data.AgentCommission", "LedgerEntryId")
+                        .OnDelete(DeleteBehavior.NoAction);
+
+                    b.HasOne("PayLink.Api.Data.Payment", null)
+                        .WithOne()
+                        .HasForeignKey("PayLink.Api.Data.AgentCommission", "PaymentId")
                         .OnDelete(DeleteBehavior.NoAction)
                         .IsRequired();
                 });

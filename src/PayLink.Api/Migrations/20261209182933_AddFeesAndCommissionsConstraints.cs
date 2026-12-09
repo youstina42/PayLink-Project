@@ -32,6 +32,20 @@ IF EXISTS (
 IF EXISTS (
     SELECT [p].[Id]
     FROM [PAYMENTS] AS [p]
+    WHERE [p].[Fee] < 0 OR [p].[CommissionAmount] < 0
+)
+    THROW 51004, 'Resolve negative persisted payment fee or commission amounts before applying the FeesAndCommissions migration.', 1;
+
+IF EXISTS (
+    SELECT [l].[Id]
+    FROM [LEDGER_ENTRIES] AS [l]
+    WHERE [l].[Type] = N'COMMISSION' AND [l].[Amount] < 0
+)
+    THROW 51005, 'Resolve negative commission ledger amounts before applying the FeesAndCommissions migration.', 1;
+
+IF EXISTS (
+    SELECT [p].[Id]
+    FROM [PAYMENTS] AS [p]
     LEFT JOIN [LEDGER_ENTRIES] AS [l]
         ON [l].[PaymentId] = [p].[Id] AND [l].[Type] = N'COMMISSION'
     GROUP BY [p].[Id], [p].[AgentId], [p].[CommissionAmount], [p].[Fee]
@@ -50,13 +64,12 @@ IF EXISTS (
     LEFT JOIN [PAYMENTS] AS [p] ON [p].[Id] = [l].[PaymentId]
     LEFT JOIN [WALLETS] AS [w] ON [w].[Id] = [l].[WalletId]
     WHERE [l].[Type] = N'COMMISSION'
-      AND [l].[PaymentId] IS NOT NULL
-      AND ([p].[Id] IS NULL OR [p].[AgentId] IS NULL OR
+      AND ([l].[PaymentId] IS NULL OR [p].[Id] IS NULL OR [p].[AgentId] IS NULL OR
            UPPER([p].[State]) <> N'COMPLETED' OR [w].[Id] IS NULL OR
            UPPER([w].[OwnerType]) <> N'AGENT' OR [w].[OwnerUserId] <> [p].[AgentId] OR
            [l].[Amount] <> ROUND([p].[Fee] * 0.40, 2))
 )
-    THROW 51003, 'Resolve commission ledger entries without a completed agent payment, matching agent wallet, or valid 40 percent amount before applying the FeesAndCommissions migration.', 1;");
+    THROW 51003, 'Resolve commission ledger entries without a valid associated completed agent payment, matching agent wallet, or valid 40 percent amount before applying the FeesAndCommissions migration.', 1;");
 
             migrationBuilder.DropIndex(
                 name: "IX_FEE_RULES_ServiceId",

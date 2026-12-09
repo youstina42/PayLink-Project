@@ -90,13 +90,17 @@ The mapping refers to [the project requirements](./requirements.md).
 
 ## Tests and database changes
 
-Focused service tests use isolated EF InMemory data and a deterministic `TimeProvider`; they cover fee rules, promotion dates, configuration, authorization, auditing, and commission outcomes. SQL Server integration tests use the shared isolated-database fixture and require `PAYLINK_TEST_SQLSERVER`, a connection string permitted to create and drop uniquely named test databases. They do not target the development database. The latest full solution run had **89 total, 84 passed, 0 failed, and 5 skipped**; all five skipped tests were SQL Server integration tests because `PAYLINK_TEST_SQLSERVER` was unset.
+Focused service tests use isolated EF InMemory data and a deterministic `TimeProvider`; they cover fee rules, promotion dates, configuration, authorization, auditing, and commission outcomes. SQL Server integration tests use the shared isolated-database fixture and require `PAYLINK_TEST_SQLSERVER`, a connection string permitted to create and drop uniquely named test databases. They do not target the development database. The migration regression tests create isolated databases at the immediately preceding migration, seed historical rows there, and then apply the FeesAndCommissions migration. This verifies failure cases without editing earlier migrations or touching a development database.
 
 The additive migration [`20261209182933_AddFeesAndCommissionsConstraints`](../src/PayLink.Api/Migrations/20261209182933_AddFeesAndCommissionsConstraints.cs) creates `AGENT_COMMISSIONS`, makes `FEE_RULES.ServiceId` unique, and adds a filtered unique index for non-null commission ledger IDs. Before applying the schema changes, it checks for duplicate fee rules or commission ledger entries and validates existing commission amounts, completed payment state, associated agent wallet, and the 40% fee calculation. Consistent existing commission ledger records are backfilled into the marker table. It does not add default fee rules or overwrite administrator configuration.
 
-The migration previously selected unqualified `[Id]` from a join of `PAYMENTS` and `LEDGER_ENTRIES`, both of which have that column. It now selects `[p].[Id]`; the other joined migration queries qualify their columns. The correction preserves validation and backfill behavior.
+The migration previously selected unqualified `[Id]` from a join of `PAYMENTS` and `LEDGER_ENTRIES`, both of which have that column. It now selects `[p].[Id]`; the other joined migration queries qualify their columns. This correction preserves validation and backfill behavior.
 
-The migration has not been applied to a database as part of this implementation. Its preflight currently filters commission-ledger validation and backfill to rows with a non-null `PaymentId`; any existing `COMMISSION` ledger row with a null payment association is not surfaced by that preflight. It also does not explicitly reject negative persisted fee, commission, or ledger amounts when the negative values match the 40% calculation. Such rows should be reconciled, and the migration guard should be strengthened, before applying this migration to a populated database.
+The migration preflight now also rejects every `COMMISSION` ledger row without a non-null, valid associated payment; the association check uses a left join and no longer filters null `PaymentId` values out. It separately rejects negative persisted `Payment.Fee` or `Payment.CommissionAmount` values and negative `COMMISSION` ledger amounts, with SQL errors 51004 and 51005. The association failure uses error 51003. These guards run before schema changes and do not silently delete or normalize historical financial records. The checks use `< 0`, so legitimate zero-fee payments and zero commission values remain valid. Existing consistency checks and the valid commission backfill are retained. Because this migration is unreleased and has not been applied to the development database, correcting it in place is appropriate; no earlier migration was changed.
+
+Regression tests cover an unassociated commission ledger row, each of the three negative amount sources, successful backfill of valid historical agent commission data, and successful migration of a zero-fee agent payment. Failure cases assert that the migration remains unapplied and the seeded financial values remain unchanged. Successful cases assert that the migration applies and the marker backfill is correct (or absent for a zero-fee payment with no commission ledger movement). The final verified run reported **95 total, 95 passed, 0 failed, and 0 skipped**, including all SQL Server integration tests.
+
+The API image was rebuilt successfully, the SQL Server container was healthy, and the API container started successfully during final verification.
 
 ## Coverage
 
@@ -105,11 +109,11 @@ Coverage was collected with `dotnet test PayLink.sln --collect:"XPlat Code Cover
 | Scope | Line coverage | Branch coverage |
 |---|---:|---:|
 | FeesAndCommissions Domain | 80.58% (112/139) | 70.83% (34/48) |
-| FeesAndCommissions Application | 84.40% (395/468) | 61.76% (84/136) |
-| Entire FeesAndCommissions module | 83.69% (513/613) | 64.13% (118/184) |
-| Overall instrumented `PayLink.Api` | 25.24% | 56.45% |
+| FeesAndCommissions Application | 84.40% | 63.24% |
+| Entire FeesAndCommissions module | 83.69% | 65.22% |
+| Overall instrumented `PayLink.Api` | 92.76% | 59.22% |
 
-The project’s required domain line coverage is **more than 70%**; the measured FeesAndCommissions Domain line coverage is **80.58%**, so it satisfies the threshold. Overall application coverage is reported separately and is not represented by module coverage.
+The FeesAndCommissions Domain line coverage was **80.58%**. This module-specific result does not establish project-wide domain coverage compliance. Overall instrumented application coverage is reported separately and is not represented by module coverage.
 
 ## Limitations and integration blockers
 
@@ -118,4 +122,4 @@ The project’s required domain line coverage is **more than 70%**; the measured
 - The commission operation is an internal service boundary for Payment Processing after it has persisted a completed payment and agent association; Payment Processing remains responsible for payment state transitions.
 - Payment Processing should use `CalculateFeeQuoteAsync` for a non-authoritative quote, call `CalculateFeeAsync` for the payment-time fee, persist the fee and total with the payment, and call `ProcessAgentCommissionAsync` only after a persisted agent payment is completed. The current `Payment` entity has no `FeeRuleId` or `PromotionId` fields; preserving those provenance identifiers requires an agreed existing storage location or a separate schema change, which this module does not introduce.
 - Only EGP is supported by the current requirements and implementation.
-- In this environment, `PAYLINK_TEST_SQLSERVER` was unset, so the five SQL Server integration tests were skipped in the coverage run. SQL Server persistence, migration execution, and concurrent commission behavior were not verified by that run; the user's separately reported SQL Server test results were not reproduced here.
+- SQL Server integration tests, including the migration regression cases, require `PAYLINK_TEST_SQLSERVER`. If it is unset, those cases are skipped and neither migration execution nor SQL Server concurrency behavior is verified by that test run.

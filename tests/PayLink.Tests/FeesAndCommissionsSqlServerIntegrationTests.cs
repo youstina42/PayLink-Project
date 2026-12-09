@@ -1,3 +1,4 @@
+using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using PayLink.Api.Data;
 using PayLink.Api.Modules.AccountsAndWallet.Application.Interfaces;
@@ -10,6 +11,147 @@ namespace PayLink.Tests;
 
 public sealed class FeesAndCommissionsSqlServerIntegrationTests
 {
+    private const string PreCommissionMigrationId =
+        "20261208213040_AccountsAndWalletRegistrationAndLimits";
+    private const string CommissionMigrationId =
+        "20261209182933_AddFeesAndCommissionsConstraints";
+
+    [SqlServerIntegrationFact]
+    public async Task Commission_migration_rejects_ledger_entry_without_payment_id()
+    {
+        await using var database = await IsolatedSqlServerDatabase.CreateAsync(PreCommissionMigrationId);
+        var customer = await AccountsAndWalletTestData.CreateCustomerAsync(database.Context);
+        var ledgerEntryId = Guid.NewGuid();
+        database.Context.LedgerEntries.Add(new LedgerEntry
+        {
+            Id = ledgerEntryId,
+            WalletId = customer.WalletId,
+            PaymentId = null,
+            Type = "COMMISSION",
+            Amount = 1m,
+            Currency = "EGP",
+            Reason = "Historical migration test",
+            CreatedAt = DateTime.UtcNow
+        });
+        await database.Context.SaveChangesAsync();
+
+        await AssertMigrationFailsAsync(
+            database,
+            51003,
+            "without a valid associated completed agent payment");
+        await AssertCommissionMigrationNotAppliedAsync(database);
+
+        await using var verificationContext = database.CreateContext();
+        var persistedEntry = await verificationContext.LedgerEntries
+            .AsNoTracking()
+            .SingleAsync(item => item.Id == ledgerEntryId);
+        Assert.Null(persistedEntry.PaymentId);
+        Assert.Equal(1m, persistedEntry.Amount);
+    }
+
+    [InlineData("fee")]
+    [InlineData("commission")]
+    [InlineData("ledger")]
+    [SqlServerIntegrationTheory]
+    public async Task Commission_migration_rejects_negative_historical_amounts(string negativeAmount)
+    {
+        await using var database = await IsolatedSqlServerDatabase.CreateAsync(PreCommissionMigrationId);
+        var fee = 2.50m;
+        var commission = 1m;
+        decimal? ledgerAmount = 1m;
+        var expectedError = 51004;
+        var expectedMessage = "negative persisted payment fee or commission amounts";
+
+        if (negativeAmount == "fee")
+        {
+            fee = -2.50m;
+            commission = 0m;
+            ledgerAmount = null;
+        }
+        else if (negativeAmount == "commission")
+        {
+            commission = -1m;
+            ledgerAmount = null;
+        }
+        else if (negativeAmount == "ledger")
+        {
+            commission = 0m;
+            ledgerAmount = -1m;
+            expectedError = 51005;
+            expectedMessage = "negative commission ledger amounts";
+        }
+        else
+        {
+            throw new ArgumentOutOfRangeException(nameof(negativeAmount), negativeAmount, "Unknown fixture type.");
+        }
+
+        var fixture = await SeedHistoricalAgentPaymentAsync(
+            database.Context,
+            fee,
+            commission,
+            ledgerAmount);
+
+        await AssertMigrationFailsAsync(database, expectedError, expectedMessage);
+        await AssertCommissionMigrationNotAppliedAsync(database);
+
+        await using var verificationContext = database.CreateContext();
+        var persistedPayment = await verificationContext.Payments
+            .AsNoTracking()
+            .SingleAsync(item => item.Id == fixture.PaymentId);
+        Assert.Equal(fee, persistedPayment.Fee);
+        Assert.Equal(commission, persistedPayment.CommissionAmount);
+        if (fixture.LedgerEntryId.HasValue)
+        {
+            var persistedEntry = await verificationContext.LedgerEntries
+                .AsNoTracking()
+                .SingleAsync(item => item.Id == fixture.LedgerEntryId.Value);
+            Assert.Equal(ledgerAmount, persistedEntry.Amount);
+        }
+    }
+
+    [SqlServerIntegrationFact]
+    public async Task Commission_migration_backfills_valid_historical_agent_commission()
+    {
+        await using var database = await IsolatedSqlServerDatabase.CreateAsync(PreCommissionMigrationId);
+        var fixture = await SeedHistoricalAgentPaymentAsync(database.Context, 2.50m, 1m, 1m);
+
+        await database.Context.Database.MigrateAsync();
+
+        await using var verificationContext = database.CreateContext();
+        var commission = await verificationContext.AgentCommissions
+            .AsNoTracking()
+            .SingleAsync(item => item.PaymentId == fixture.PaymentId);
+        Assert.Equal(fixture.AgentId, commission.AgentId);
+        Assert.Equal(fixture.LedgerEntryId, commission.LedgerEntryId);
+        Assert.Equal(1m, commission.Amount);
+        Assert.Contains(
+            CommissionMigrationId,
+            await verificationContext.Database.GetAppliedMigrationsAsync());
+    }
+
+    [SqlServerIntegrationFact]
+    public async Task Commission_migration_preserves_valid_zero_fee_agent_payment()
+    {
+        await using var database = await IsolatedSqlServerDatabase.CreateAsync(PreCommissionMigrationId);
+        var fixture = await SeedHistoricalAgentPaymentAsync(database.Context, 0m, 0m, null);
+
+        await database.Context.Database.MigrateAsync();
+
+        await using var verificationContext = database.CreateContext();
+        var payment = await verificationContext.Payments
+            .AsNoTracking()
+            .SingleAsync(item => item.Id == fixture.PaymentId);
+        Assert.Equal(0m, payment.Fee);
+        Assert.Equal(0m, payment.CommissionAmount);
+        Assert.Empty(await verificationContext.AgentCommissions
+            .AsNoTracking()
+            .Where(item => item.PaymentId == fixture.PaymentId)
+            .ToListAsync());
+        Assert.Contains(
+            CommissionMigrationId,
+            await verificationContext.Database.GetAppliedMigrationsAsync());
+    }
+
     [SqlServerIntegrationFact]
     public async Task Fee_rule_update_is_persisted_and_used_by_subsequent_calculations()
     {
@@ -148,6 +290,91 @@ public sealed class FeesAndCommissionsSqlServerIntegrationTests
         });
         await dbContext.SaveChangesAsync();
         return (adminId, serviceId, ruleId);
+    }
+
+    private static async Task<(Guid PaymentId, Guid AgentId, Guid? LedgerEntryId)>
+        SeedHistoricalAgentPaymentAsync(
+            PayLinkDbContext dbContext,
+            decimal fee,
+            decimal commission,
+            decimal? commissionLedgerAmount)
+    {
+        var customer = await AccountsAndWalletTestData.CreateCustomerAsync(dbContext);
+        var agent = await AccountsAndWalletTestData.CreateAgentAsync(dbContext);
+        var payment = await AccountsAndWalletTestData.CreatePaymentAsync(
+            dbContext,
+            customer.UserId,
+            "Completed",
+            100m);
+        var paymentEntity = await dbContext.Payments.SingleAsync(item => item.Id == payment.Id);
+        paymentEntity.AgentId = agent.UserId;
+        paymentEntity.Fee = fee;
+        paymentEntity.Total = 100m + fee;
+        paymentEntity.CommissionAmount = commission;
+
+        var walletId = Guid.NewGuid();
+        dbContext.Wallets.Add(new Wallet
+        {
+            Id = walletId,
+            OwnerUserId = agent.UserId,
+            OwnerType = "AGENT",
+            Currency = "EGP"
+        });
+
+        Guid? ledgerEntryId = null;
+        if (commissionLedgerAmount.HasValue)
+        {
+            ledgerEntryId = Guid.NewGuid();
+            dbContext.LedgerEntries.Add(new LedgerEntry
+            {
+                Id = ledgerEntryId.Value,
+                WalletId = walletId,
+                PaymentId = payment.Id,
+                Type = "COMMISSION",
+                Amount = commissionLedgerAmount.Value,
+                Currency = "EGP",
+                Reason = "Historical migration test",
+                CreatedAt = DateTime.UtcNow
+            });
+        }
+
+        await dbContext.SaveChangesAsync();
+        return (payment.Id, agent.UserId, ledgerEntryId);
+    }
+
+    private static async Task AssertMigrationFailsAsync(
+        IsolatedSqlServerDatabase database,
+        int expectedErrorNumber,
+        string expectedMessage)
+    {
+        var exception = await Record.ExceptionAsync(() => database.Context.Database.MigrateAsync());
+        Assert.NotNull(exception);
+        var sqlException = FindSqlException(exception!);
+        Assert.NotNull(sqlException);
+        Assert.Equal(expectedErrorNumber, sqlException!.Number);
+        Assert.Contains(expectedMessage, sqlException.Message);
+    }
+
+    private static SqlException? FindSqlException(Exception exception)
+    {
+        for (Exception? current = exception; current is not null; current = current.InnerException)
+        {
+            if (current is SqlException sqlException)
+            {
+                return sqlException;
+            }
+        }
+
+        return null;
+    }
+
+    private static async Task AssertCommissionMigrationNotAppliedAsync(
+        IsolatedSqlServerDatabase database)
+    {
+        await using var verificationContext = database.CreateContext();
+        Assert.DoesNotContain(
+            CommissionMigrationId,
+            await verificationContext.Database.GetAppliedMigrationsAsync());
     }
 
     private static FeesAndCommissionsService CreateService(

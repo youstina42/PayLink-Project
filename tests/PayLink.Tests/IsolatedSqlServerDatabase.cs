@@ -45,7 +45,7 @@ internal sealed class IsolatedSqlServerDatabase : IAsyncDisposable
 
     public PayLinkDbContext CreateContext() => new(_options);
 
-    public static async Task<IsolatedSqlServerDatabase> CreateAsync()
+    public static async Task<IsolatedSqlServerDatabase> CreateAsync(string? targetMigration = null)
     {
         var connectionString = Environment.GetEnvironmentVariable(ConnectionStringEnvironmentVariable);
         if (string.IsNullOrWhiteSpace(connectionString))
@@ -66,7 +66,7 @@ internal sealed class IsolatedSqlServerDatabase : IAsyncDisposable
                 database._created = true;
             }
 
-            await database.Context.Database.MigrateAsync();
+            await database.Context.Database.MigrateAsync(targetMigration);
             return database;
         }
         catch

@@ -5,6 +5,10 @@ using PayLink.Api.Modules.AccountsAndWallet.Application.Interfaces;
 using PayLink.Api.Modules.AccountsAndWallet.Application.Services;
 using PayLink.Api.Modules.AccountsAndWallet.Infrastructure.Persistence;
 using PayLink.Api.Modules.AccountsAndWallet.Infrastructure.Security;
+using PayLink.Api.Modules.FeesAndCommissions.Application.Interfaces;
+using PayLink.Api.Modules.FeesAndCommissions.Application.Services;
+using PayLink.Api.Modules.FeesAndCommissions.Domain;
+using PayLink.Api.Modules.FeesAndCommissions.Infrastructure.Persistence;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -15,6 +19,12 @@ builder.Services.AddScoped<IAccountsAndWalletRepository, EfAccountsAndWalletRepo
 builder.Services.AddScoped<IAccountsAndWalletService, AccountsAndWalletService>();
 builder.Services.AddHttpContextAccessor();
 builder.Services.AddScoped<IAccountsAndWalletActorContext, HttpAccountsAndWalletActorContext>();
+builder.Services.AddScoped<IFeesAndCommissionsRepository, EfFeesAndCommissionsRepository>();
+builder.Services.AddScoped<IFeesAndCommissionsService, FeesAndCommissionsService>();
+builder.Services.AddScoped<IFeeCalculationStrategy, FixedFeeStrategy>();
+builder.Services.AddScoped<IFeeCalculationStrategy, PercentageFeeStrategy>();
+builder.Services.AddScoped<IFeeCalculationStrategy, TieredFeeStrategy>();
+builder.Services.AddScoped<IFeeCalculationStrategy, PromotionalFeeStrategy>();
 builder.Services.AddOpenApi();
 
 var app = builder.Build();

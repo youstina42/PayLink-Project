@@ -139,24 +139,12 @@ public sealed class FeesAndCommissionsService : IFeesAndCommissionsService
                     "The service has multiple fee rules; resolve the configuration before updating it.");
             }
 
-            var oldValue = JsonSerializer.Serialize(new
-            {
-                rule.Type,
-                rule.Value,
-                rule.MinFee,
-                rule.Tiers
-            });
+            var oldValue = SerializeFeeRule(rule);
             rule.Type = request.Type.ToString();
             rule.Value = request.Value;
             rule.MinFee = request.MinimumFee;
             rule.Tiers = request.Tiers;
-            var newValue = JsonSerializer.Serialize(new
-            {
-                rule.Type,
-                rule.Value,
-                rule.MinFee,
-                rule.Tiers
-            });
+            var newValue = SerializeFeeRule(rule);
             _repository.Add(new AuditLogEntry
             {
                 Id = Guid.NewGuid(),
@@ -186,132 +174,162 @@ public sealed class FeesAndCommissionsService : IFeesAndCommissionsService
 
         try
         {
-            return await _walletRepository.ExecuteInTransactionAsync(async ct =>
-            {
-                var actor = await EnsureTrustedProcessingActorAsync(ct);
-                var payment = await _repository.Query<Payment>()
-                    .SingleOrDefaultAsync(item => item.Id == paymentId, ct)
-                    ?? throw new InvalidOperationException("The payment does not exist.");
-                if (!string.Equals(payment.State, "Completed", StringComparison.OrdinalIgnoreCase) ||
-                    payment.AgentId is not { } agentId)
-                {
-                    return null;
-                }
-
-                if (payment.Fee < 0m || decimal.Round(payment.Fee, 2) != payment.Fee)
-                {
-                    throw new InvalidOperationException("The persisted payment fee is invalid.");
-                }
-
-                var agentExists = await _repository.Query<Agent>()
-                    .AnyAsync(item => item.UserId == agentId, ct);
-                if (!agentExists)
-                {
-                    throw new InvalidOperationException("The payment agent does not exist.");
-                }
-
-                var wallet = await _repository.Query<Wallet>()
-                    .AsNoTracking()
-                    .SingleOrDefaultAsync(
-                        item => item.OwnerUserId == agentId && item.OwnerType == "AGENT",
-                        ct)
-                    ?? throw new InvalidOperationException("The agent wallet does not exist.");
-                var lockedWallet = await _walletRepository.LockWalletAsync(wallet.Id, ct);
-                if (!string.Equals(lockedWallet.Currency, Currency, StringComparison.OrdinalIgnoreCase))
-                {
-                    throw new InvalidOperationException("Agent commission wallets must use EGP.");
-                }
-
-                var commission = FeeConfigurationValidation.RoundMoney(payment.Fee * AgentCommissionRate);
-                var existing = await _repository.Query<AgentCommission>()
-                    .AsNoTracking()
-                    .SingleOrDefaultAsync(item => item.PaymentId == payment.Id, ct);
-                if (existing is not null)
-                {
-                    return EnsureExistingCommission(existing, payment, agentId);
-                }
-                if (payment.CommissionAmount != 0m)
-                {
-                    throw new InvalidOperationException(
-                        "A commission amount exists without its idempotency record; reconcile the payment before retrying.");
-                }
-
-                Guid? ledgerEntryId = null;
-                if (commission > 0m)
-                {
-                    var ledgerEntry = new LedgerEntry
-                    {
-                        Id = Guid.NewGuid(),
-                        WalletId = lockedWallet.Id,
-                        PaymentId = payment.Id,
-                        Type = CommissionLedgerType,
-                        Amount = commission,
-                        Currency = lockedWallet.Currency,
-                        Reason = $"Agent commission for completed payment {payment.Reference}",
-                        CreatedAt = _timeProvider.GetUtcNow().UtcDateTime
-                    };
-                    ledgerEntryId = ledgerEntry.Id;
-                    _repository.Add(ledgerEntry);
-                }
-
-                payment.CommissionAmount = commission;
-                _repository.Add(new AgentCommission
-                {
-                    PaymentId = payment.Id,
-                    AgentId = agentId,
-                    LedgerEntryId = ledgerEntryId,
-                    Amount = commission,
-                    CreatedAt = _timeProvider.GetUtcNow().UtcDateTime
-                });
-                _repository.Add(new AuditLogEntry
-                {
-                    Id = Guid.NewGuid(),
-                    ActorUserId = actor.Id,
-                    ActorType = string.Equals(actor.Role, "System", StringComparison.OrdinalIgnoreCase)
-                        ? "SYSTEM"
-                        : "USER",
-                    Action = commission > 0m ? "AgentCommissionCredited" : "AgentCommissionRecorded",
-                    EntityType = commission > 0m ? "LedgerEntry" : "AgentCommission",
-                    EntityId = ledgerEntryId ?? payment.Id,
-                    Why = "Commission for a completed agent payment.",
-                    OldValue = null,
-                    NewValue = JsonSerializer.Serialize(new
-                    {
-                        payment.Id,
-                        AgentId = agentId,
-                        Fee = payment.Fee,
-                        Commission = commission,
-                        WalletId = lockedWallet.Id,
-                        LedgerEntryId = ledgerEntryId
-                    }),
-                    At = _timeProvider.GetUtcNow().UtcDateTime
-                });
-
-                return new AgentCommissionResult(
-                    payment.Id, agentId, payment.Fee, commission, ledgerEntryId);
-            }, cancellationToken);
+            return await _walletRepository.ExecuteInTransactionAsync(
+                ct => ProcessAgentCommissionInTransactionAsync(paymentId, ct),
+                cancellationToken);
         }
         catch (DbUpdateException exception) when (IsUniqueConstraintViolation(exception))
         {
-            _walletRepository.ClearTracking();
-            var existing = await _repository.Query<AgentCommission>()
-                .AsNoTracking()
-                .SingleOrDefaultAsync(item => item.PaymentId == paymentId, cancellationToken);
+            var existing = await ReadCommissionAfterUniqueConflictAsync(paymentId, cancellationToken);
             if (existing is null)
             {
                 throw;
             }
 
-            var payment = await _repository.Query<Payment>()
-                .AsNoTracking()
-                .SingleAsync(item => item.Id == paymentId, cancellationToken);
-            if (payment.AgentId is not { } agentId)
-            {
-                throw new InvalidOperationException("The persisted payment is not an agent payment.");
-            }
+            return existing;
+        }
+    }
 
+    private async Task<AgentCommissionResult?> ProcessAgentCommissionInTransactionAsync(
+        Guid paymentId,
+        CancellationToken cancellationToken)
+    {
+        var actor = await EnsureTrustedProcessingActorAsync(cancellationToken);
+        var payment = await _repository.Query<Payment>()
+            .SingleOrDefaultAsync(item => item.Id == paymentId, cancellationToken)
+            ?? throw new InvalidOperationException("The payment does not exist.");
+        if (!string.Equals(payment.State, "Completed", StringComparison.OrdinalIgnoreCase) ||
+            payment.AgentId is not { } agentId)
+        {
+            return null;
+        }
+
+        if (payment.Fee < 0m || decimal.Round(payment.Fee, 2) != payment.Fee)
+        {
+            throw new InvalidOperationException("The persisted payment fee is invalid.");
+        }
+
+        var agentExists = await _repository.Query<Agent>()
+            .AnyAsync(item => item.UserId == agentId, cancellationToken);
+        if (!agentExists)
+        {
+            throw new InvalidOperationException("The payment agent does not exist.");
+        }
+
+        var wallet = await _repository.Query<Wallet>()
+            .AsNoTracking()
+            .SingleOrDefaultAsync(
+                item => item.OwnerUserId == agentId && item.OwnerType == "AGENT",
+                cancellationToken)
+            ?? throw new InvalidOperationException("The agent wallet does not exist.");
+        var lockedWallet = await _walletRepository.LockWalletAsync(wallet.Id, cancellationToken);
+        if (!string.Equals(lockedWallet.Currency, Currency, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException("Agent commission wallets must use EGP.");
+        }
+
+        var commission = FeeConfigurationValidation.RoundMoney(payment.Fee * AgentCommissionRate);
+        var existing = await _repository.Query<AgentCommission>()
+            .AsNoTracking()
+            .SingleOrDefaultAsync(item => item.PaymentId == payment.Id, cancellationToken);
+        if (existing is not null)
+        {
             return EnsureExistingCommission(existing, payment, agentId);
         }
+
+        if (payment.CommissionAmount != 0m)
+        {
+            throw new InvalidOperationException(
+                "A commission amount exists without its idempotency record; reconcile the payment before retrying.");
+        }
+
+        return RecordAgentCommission(payment, agentId, lockedWallet, actor, commission);
+    }
+
+    private async Task<AgentCommissionResult?> ReadCommissionAfterUniqueConflictAsync(
+        Guid paymentId,
+        CancellationToken cancellationToken)
+    {
+        _walletRepository.ClearTracking();
+        var existing = await _repository.Query<AgentCommission>()
+            .AsNoTracking()
+            .SingleOrDefaultAsync(item => item.PaymentId == paymentId, cancellationToken);
+        if (existing is null)
+        {
+            return null;
+        }
+
+        var payment = await _repository.Query<Payment>()
+            .AsNoTracking()
+            .SingleAsync(item => item.Id == paymentId, cancellationToken);
+        if (payment.AgentId is not { } agentId)
+        {
+            throw new InvalidOperationException("The persisted payment is not an agent payment.");
+        }
+
+        return EnsureExistingCommission(existing, payment, agentId);
+    }
+
+    private AgentCommissionResult RecordAgentCommission(
+        Payment payment,
+        Guid agentId,
+        Wallet wallet,
+        User actor,
+        decimal commission)
+    {
+        Guid? ledgerEntryId = null;
+        if (commission > 0m)
+        {
+            var ledgerEntry = new LedgerEntry
+            {
+                Id = Guid.NewGuid(),
+                WalletId = wallet.Id,
+                PaymentId = payment.Id,
+                Type = CommissionLedgerType,
+                Amount = commission,
+                Currency = wallet.Currency,
+                Reason = $"Agent commission for completed payment {payment.Reference}",
+                CreatedAt = _timeProvider.GetUtcNow().UtcDateTime
+            };
+            ledgerEntryId = ledgerEntry.Id;
+            _repository.Add(ledgerEntry);
+        }
+
+        payment.CommissionAmount = commission;
+        _repository.Add(new AgentCommission
+        {
+            PaymentId = payment.Id,
+            AgentId = agentId,
+            LedgerEntryId = ledgerEntryId,
+            Amount = commission,
+            CreatedAt = _timeProvider.GetUtcNow().UtcDateTime
+        });
+        _repository.Add(new AuditLogEntry
+        {
+            Id = Guid.NewGuid(),
+            ActorUserId = actor.Id,
+            ActorType = string.Equals(actor.Role, "System", StringComparison.OrdinalIgnoreCase)
+                ? "SYSTEM"
+                : "USER",
+            Action = commission > 0m ? "AgentCommissionCredited" : "AgentCommissionRecorded",
+            EntityType = commission > 0m ? "LedgerEntry" : "AgentCommission",
+            EntityId = ledgerEntryId ?? payment.Id,
+            Why = "Commission for a completed agent payment.",
+            OldValue = null,
+            NewValue = JsonSerializer.Serialize(new
+            {
+                payment.Id,
+                AgentId = agentId,
+                Fee = payment.Fee,
+                Commission = commission,
+                WalletId = wallet.Id,
+                LedgerEntryId = ledgerEntryId
+            }),
+            At = _timeProvider.GetUtcNow().UtcDateTime
+        });
+
+        return new AgentCommissionResult(
+            payment.Id, agentId, payment.Fee, commission, ledgerEntryId);
     }
 
     private async Task<FeeCalculationResult> CalculateFeeAtAsync(
@@ -356,19 +374,7 @@ public sealed class FeesAndCommissionsService : IFeesAndCommissionsService
         normalStrategy.ValidateConfiguration(rule);
 
         var today = DateOnly.FromDateTime(evaluatedAt.UtcDateTime);
-        var promotions = await _repository.Query<Promotion>()
-            .AsNoTracking()
-            .Where(item => item.BillerId == biller.Id &&
-                           item.StartDate <= today &&
-                           item.EndDate >= today)
-            .ToListAsync(cancellationToken);
-        if (promotions.Count > 1)
-        {
-            throw new InvalidOperationException(
-                "Multiple active promotions are configured for the biller.");
-        }
-
-        var promotion = promotions.SingleOrDefault();
+        var promotion = await GetApplicablePromotionAsync(biller.Id, today, cancellationToken);
         var strategy = promotion is null
             ? normalStrategy
             : GetStrategy(FeeRuleType.Promotional);
@@ -410,6 +416,26 @@ public sealed class FeesAndCommissionsService : IFeesAndCommissionsService
         }
 
         return (result.Service, result.Biller);
+    }
+
+    private async Task<Promotion?> GetApplicablePromotionAsync(
+        Guid billerId,
+        DateOnly today,
+        CancellationToken cancellationToken)
+    {
+        var promotions = await _repository.Query<Promotion>()
+            .AsNoTracking()
+            .Where(item => item.BillerId == billerId &&
+                           item.StartDate <= today &&
+                           item.EndDate >= today)
+            .ToListAsync(cancellationToken);
+        if (promotions.Count > 1)
+        {
+            throw new InvalidOperationException(
+                "Multiple active promotions are configured for the biller.");
+        }
+
+        return promotions.SingleOrDefault();
     }
 
     private async Task<User> EnsureAdministratorAsync(
@@ -502,6 +528,15 @@ public sealed class FeesAndCommissionsService : IFeesAndCommissionsService
             rule.MinFee,
             rule.Tiers);
     }
+
+    private static string SerializeFeeRule(FeeRule rule) =>
+        JsonSerializer.Serialize(new
+        {
+            rule.Type,
+            rule.Value,
+            rule.MinFee,
+            rule.Tiers
+        });
 
     private static AgentCommissionResult EnsureExistingCommission(
         AgentCommission commission,

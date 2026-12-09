@@ -17,7 +17,4 @@ public sealed class EfFeesAndCommissionsRepository : IFeesAndCommissionsReposito
 
     public void Add<TEntity>(TEntity entity) where TEntity : class =>
         _dbContext.Set<TEntity>().Add(entity);
-
-    public Task<int> SaveChangesAsync(CancellationToken cancellationToken = default) =>
-        _dbContext.SaveChangesAsync(cancellationToken);
 }

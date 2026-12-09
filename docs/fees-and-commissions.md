@@ -31,14 +31,21 @@ src/PayLink.Api/Modules/FeesAndCommissions/
 
 ## Architecture and implemented patterns
 
+- **Strategy problem and justification:** electricity/water, mobile, internet, and promotions have different calculation and validation rules. Centralizing those rules in payment orchestration would accumulate type-based conditionals and make new fee types risky to add. The strategy contract keeps each algorithm focused, while persisted `FeeRule` data supplies configurable values.
 - **Application service — [`FeesAndCommissionsService`](../src/PayLink.Api/Modules/FeesAndCommissions/Application/Services/FeesAndCommissionsService.cs):** orchestrates rule lookup and validation, strategy selection, promotion eligibility, trusted actor authorization, audit records, and commission processing.
 - **Strategy contract — [`IFeeCalculationStrategy`](../src/PayLink.Api/Modules/FeesAndCommissions/Domain/FeeCalculationTypes.cs):** defines validation and calculation operations. `FixedFeeStrategy`, `PercentageFeeStrategy`, `TieredFeeStrategy`, and `PromotionalFeeStrategy` contain their respective fee algorithms. The service selects a strategy by the persisted rule type; calculation algorithms are not embedded in the service.
-- **Persistence port — [`IFeesAndCommissionsRepository`](../src/PayLink.Api/Modules/FeesAndCommissions/Application/Interfaces/IFeesAndCommissionsRepository.cs):** exposes entity queries, adds, and saves.
+- **Persistence port — [`IFeesAndCommissionsRepository`](../src/PayLink.Api/Modules/FeesAndCommissions/Application/Interfaces/IFeesAndCommissionsRepository.cs):** exposes entity queries and adds. The shared AccountsAndWallet transaction boundary commits the scoped `PayLinkDbContext` changes atomically.
 - **EF implementation — [`EfFeesAndCommissionsRepository`](../src/PayLink.Api/Modules/FeesAndCommissions/Infrastructure/Persistence/EfFeesAndCommissionsRepository.cs):** uses the existing [`PayLinkDbContext`](../src/PayLink.Api/Data/PayLinkDbContext.cs). Financial operations use the existing AccountsAndWallet transaction and wallet-locking boundary.
 - **DTOs and service contract — [`FeesAndCommissionsDtos.cs`](../src/PayLink.Api/Modules/FeesAndCommissions/Application/DTOs/FeesAndCommissionsDtos.cs) and [`IFeesAndCommissionsService`](../src/PayLink.Api/Modules/FeesAndCommissions/Application/Interfaces/IFeesAndCommissionsService.cs):** define typed inputs and outputs for callers in other modules.
 - **Dependency injection:** `Program.cs` registers the service, repository, four strategy implementations, and `TimeProvider.System`. No FeesAndCommissions HTTP routes are mapped.
 
-The implemented patterns are Strategy, repository abstraction, constructor dependency injection, and database-backed idempotency. No additional production DbContext or new external dependency was introduced.
+The implemented patterns are Strategy, repository abstraction, constructor dependency injection, and database-backed idempotency. A new strategy is selected through the strategy map; adding a rule type also requires its enum value, strategy implementation, DI registration, configuration tests, and persisted rule provisioning. No new production DbContext or external dependency was introduced.
+
+## Refactor notes
+
+Before refactoring, `FeesAndCommissionsService` mixed transaction orchestration, commission eligibility, commission persistence, duplicate-conflict recovery, and promotion selection in larger method bodies. Fee-rule audit snapshots repeated the same serialization shape, `TieredFeeStrategy.Calculate` parsed tiers once during validation and again during calculation, and the repository exposed an unused `SaveChangesAsync` method even though writes are committed through the shared transaction.
+
+The refactor keeps the same service and public contracts while extracting the commission transaction workflow, commission-recording step, unique-conflict recovery, and applicable-promotion lookup into focused private methods. It centralizes fee-rule snapshot serialization, validates/parses tier JSON once per calculation, and removes the unused repository save method. No fee formula, rounding policy, authorization rule, transaction boundary, persistence schema, or public behavior was intentionally changed.
 
 ## Fee rules and calculation
 
@@ -87,12 +94,28 @@ Focused service tests use isolated EF InMemory data and a deterministic `TimePro
 
 The additive migration [`20261209182933_AddFeesAndCommissionsConstraints`](../src/PayLink.Api/Migrations/20261209182933_AddFeesAndCommissionsConstraints.cs) creates `AGENT_COMMISSIONS`, makes `FEE_RULES.ServiceId` unique, and adds a filtered unique index for non-null commission ledger IDs. Before applying the schema changes, it checks for duplicate fee rules or commission ledger entries and validates existing commission amounts, completed payment state, associated agent wallet, and the 40% fee calculation. Consistent existing commission ledger records are backfilled into the marker table. It does not add default fee rules or overwrite administrator configuration.
 
-The migration has not been applied to a database as part of this implementation. Applying it against existing production-like data requires reviewing the preflight conditions and resolving any reported inconsistencies first.
+The migration previously selected unqualified `[Id]` from a join of `PAYMENTS` and `LEDGER_ENTRIES`, both of which have that column. It now selects `[p].[Id]`; the other joined migration queries qualify their columns. The correction preserves validation and backfill behavior.
+
+The migration has not been applied to a database as part of this implementation. Its preflight currently filters commission-ledger validation and backfill to rows with a non-null `PaymentId`; any existing `COMMISSION` ledger row with a null payment association is not surfaced by that preflight. It also does not explicitly reject negative persisted fee, commission, or ledger amounts when the negative values match the 40% calculation. Such rows should be reconciled, and the migration guard should be strengthened, before applying this migration to a populated database.
+
+## Coverage
+
+Coverage was collected with `dotnet test PayLink.sln --collect:"XPlat Code Coverage"` and read from the generated Cobertura report. The report attributes C# generated state-machine lines to their source class; namespace totals below aggregate the reported class line/branch counters.
+
+| Scope | Line coverage | Branch coverage |
+|---|---:|---:|
+| FeesAndCommissions Domain | 80.58% (112/139) | 70.83% (34/48) |
+| FeesAndCommissions Application | 84.40% (395/468) | 61.76% (84/136) |
+| Entire FeesAndCommissions module | 83.69% (513/613) | 64.13% (118/184) |
+| Overall instrumented `PayLink.Api` | 25.24% | 56.45% |
+
+The project’s required domain line coverage is **more than 70%**; the measured FeesAndCommissions Domain line coverage is **80.58%**, so it satisfies the threshold. Overall application coverage is reported separately and is not represented by module coverage.
 
 ## Limitations and integration blockers
 
 - The biller/service provisioning owner must create active services and call the fee-rule provisioning contract with the required initial values. No biller/service defaults or duplicate billers are created by this module.
 - `Program.cs` does not configure an authentication scheme and no financial or administrative FeesAndCommissions endpoints are exposed. Authentication/authorization integration is required before exposing these operations over HTTP.
 - The commission operation is an internal service boundary for Payment Processing after it has persisted a completed payment and agent association; Payment Processing remains responsible for payment state transitions.
+- Payment Processing should use `CalculateFeeQuoteAsync` for a non-authoritative quote, call `CalculateFeeAsync` for the payment-time fee, persist the fee and total with the payment, and call `ProcessAgentCommissionAsync` only after a persisted agent payment is completed. The current `Payment` entity has no `FeeRuleId` or `PromotionId` fields; preserving those provenance identifiers requires an agreed existing storage location or a separate schema change, which this module does not introduce.
 - Only EGP is supported by the current requirements and implementation.
-- SQL Server persistence, migration execution, and concurrent commission behavior remain unverified locally until the isolated SQL Server integration tests can run.
+- In this environment, `PAYLINK_TEST_SQLSERVER` was unset, so the five SQL Server integration tests were skipped in the coverage run. SQL Server persistence, migration execution, and concurrent commission behavior were not verified by that run; the user's separately reported SQL Server test results were not reproduced here.

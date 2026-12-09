@@ -6,6 +6,19 @@ public sealed class TieredFeeStrategy : IFeeCalculationStrategy
 
     public void ValidateConfiguration(FeeRuleConfiguration configuration)
     {
+        _ = GetValidatedTiers(configuration);
+    }
+
+    public decimal Calculate(FeeCalculationContext context)
+    {
+        FeeConfigurationValidation.ValidatePaymentAmount(context.PaymentAmount);
+        var tiers = GetValidatedTiers(context.Rule);
+        var tier = tiers.First(item => item.UpTo is null || context.PaymentAmount <= item.UpTo.Value);
+        return FeeConfigurationValidation.RoundMoney(tier.Fee);
+    }
+
+    private IReadOnlyList<FeeTier> GetValidatedTiers(FeeRuleConfiguration configuration)
+    {
         FeeConfigurationValidation.RequireType(configuration, RuleType);
         if (configuration.Value != 0m || configuration.MinimumFee != 0m)
         {
@@ -46,14 +59,7 @@ public sealed class TieredFeeStrategy : IFeeCalculationStrategy
                 previousBoundary = tier.UpTo;
             }
         }
-    }
 
-    public decimal Calculate(FeeCalculationContext context)
-    {
-        FeeConfigurationValidation.ValidatePaymentAmount(context.PaymentAmount);
-        ValidateConfiguration(context.Rule);
-        var tier = FeeConfigurationValidation.ParseTiers(context.Rule.Tiers)
-            .First(item => item.UpTo is null || context.PaymentAmount <= item.UpTo.Value);
-        return FeeConfigurationValidation.RoundMoney(tier.Fee);
+        return tiers;
     }
 }

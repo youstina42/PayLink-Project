@@ -13,7 +13,8 @@ public enum LedgerEntryType
     Hold,
     Release,
     Capture,
-    Refund
+    Refund,
+    Commission
 }
 
 public enum PaymentOutcome

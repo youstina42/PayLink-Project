@@ -15,4 +15,10 @@ internal sealed class TestAccountsAndWalletActorContext : IAccountsAndWalletActo
         UserId = userId;
         Role = role;
     }
+
+    public void SignOut()
+    {
+        UserId = null;
+        Role = null;
+    }
 }

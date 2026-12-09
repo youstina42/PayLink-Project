@@ -886,7 +886,7 @@ public sealed class AccountsAndWalletService : IAccountsAndWalletService
     {
         var available = entries.Sum(entry => entry.Type.ToUpperInvariant() switch
         {
-            "CREDIT" or "REFUND" or "RELEASE" => entry.Amount,
+            "CREDIT" or "REFUND" or "RELEASE" or "COMMISSION" => entry.Amount,
             "HOLD" or "DEBIT" => -entry.Amount,
             _ => 0m
         });

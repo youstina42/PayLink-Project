@@ -25,6 +25,7 @@ builder.Services.AddScoped<IFeeCalculationStrategy, FixedFeeStrategy>();
 builder.Services.AddScoped<IFeeCalculationStrategy, PercentageFeeStrategy>();
 builder.Services.AddScoped<IFeeCalculationStrategy, TieredFeeStrategy>();
 builder.Services.AddScoped<IFeeCalculationStrategy, PromotionalFeeStrategy>();
+builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddOpenApi();
 
 var app = builder.Build();

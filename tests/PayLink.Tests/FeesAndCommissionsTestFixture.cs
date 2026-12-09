@@ -15,9 +15,10 @@ internal sealed record FeeServiceFixture(
 
 internal sealed class FeesAndCommissionsTestFixture : IAsyncDisposable
 {
-    private FeesAndCommissionsTestFixture(PayLinkDbContext dbContext)
+    private FeesAndCommissionsTestFixture(PayLinkDbContext dbContext, TimeProvider timeProvider)
     {
         DbContext = dbContext;
+        TimeProvider = timeProvider;
         ActorContext = new TestAccountsAndWalletActorContext();
         Service = new FeesAndCommissionsService(
             new EfFeesAndCommissionsRepository(dbContext),
@@ -28,14 +29,22 @@ internal sealed class FeesAndCommissionsTestFixture : IAsyncDisposable
                 new PercentageFeeStrategy(),
                 new TieredFeeStrategy(),
                 new PromotionalFeeStrategy()
-            });
+            },
+            new PayLink.Api.Modules.AccountsAndWallet.Infrastructure.Persistence.EfAccountsAndWalletRepository(dbContext),
+            timeProvider);
     }
 
     public PayLinkDbContext DbContext { get; }
 
     public TestAccountsAndWalletActorContext ActorContext { get; }
 
+    public TimeProvider TimeProvider { get; }
+
     public IFeesAndCommissionsService Service { get; }
+
+    public DateTime CurrentTimeUtc => TimeProvider.GetUtcNow().UtcDateTime;
+
+    public DateOnly Today => DateOnly.FromDateTime(CurrentTimeUtc);
 
     public Guid AdminId { get; private set; }
 
@@ -54,13 +63,16 @@ internal sealed class FeesAndCommissionsTestFixture : IAsyncDisposable
     public FeeServiceFixture Internet { get; private set; } = null!;
 
     public static async Task<FeesAndCommissionsTestFixture> CreateAsync(
-        DbContextOptions<PayLinkDbContext>? options = null)
+        DbContextOptions<PayLinkDbContext>? options = null,
+        DateTimeOffset? currentTimeUtc = null)
     {
         options ??= new DbContextOptionsBuilder<PayLinkDbContext>()
             .UseInMemoryDatabase($"FeesAndCommissionsTests-{Guid.NewGuid():N}")
             .Options;
 
-        var fixture = new FeesAndCommissionsTestFixture(new PayLinkDbContext(options));
+        var fixture = new FeesAndCommissionsTestFixture(
+            new PayLinkDbContext(options),
+            new FixedTimeProvider(currentTimeUtc ?? new DateTimeOffset(2026, 1, 15, 12, 0, 0, TimeSpan.Zero)));
         await fixture.SeedAsync();
         fixture.ActorContext.Authenticate(fixture.AdminId, "Admin");
         return fixture;
@@ -213,5 +225,10 @@ internal sealed class FeesAndCommissionsTestFixture : IAsyncDisposable
             Tiers = tiers
         });
         return new FeeServiceFixture(billerId, serviceId, feeRuleId);
+    }
+
+    private sealed class FixedTimeProvider(DateTimeOffset utcNow) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => utcNow;
     }
 }

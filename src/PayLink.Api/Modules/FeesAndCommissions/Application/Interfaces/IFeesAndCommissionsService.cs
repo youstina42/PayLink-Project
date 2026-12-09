@@ -8,6 +8,14 @@ public interface IFeesAndCommissionsService
         FeeCalculationRequest request,
         CancellationToken cancellationToken = default);
 
+    Task<FeeQuoteResult> CalculateFeeQuoteAsync(
+        FeeCalculationRequest request,
+        CancellationToken cancellationToken = default);
+
+    Task<FeeRuleDto> ProvisionFeeRuleIfMissingAsync(
+        FeeRuleProvisioningRequest request,
+        CancellationToken cancellationToken = default);
+
     Task<FeeRuleDto> UpdateFeeRuleAsync(
         UpdateFeeRuleRequest request,
         CancellationToken cancellationToken = default);

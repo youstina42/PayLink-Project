@@ -4,6 +4,56 @@ public sealed class TieredFeeStrategy : IFeeCalculationStrategy
 {
     public FeeRuleType RuleType => FeeRuleType.Tiered;
 
-    public decimal Calculate(FeeCalculationContext context) =>
-        throw new NotImplementedException("Tiered fee calculation is not implemented.");
+    public void ValidateConfiguration(FeeRuleConfiguration configuration)
+    {
+        FeeConfigurationValidation.RequireType(configuration, RuleType);
+        if (configuration.Value != 0m || configuration.MinimumFee != 0m)
+        {
+            throw new ArgumentException(
+                "Tiered fee rules must specify fees in the tier list, not in Value or MinimumFee.",
+                nameof(configuration));
+        }
+
+        var tiers = FeeConfigurationValidation.ParseTiers(configuration.Tiers);
+        if (tiers.Count < 2 || tiers[^1].UpTo is not null)
+        {
+            throw new ArgumentException(
+                "Tier configuration must have increasing bounded tiers and a final open-ended tier.",
+                nameof(configuration));
+        }
+
+        decimal? previousBoundary = null;
+        for (var index = 0; index < tiers.Count; index++)
+        {
+            var tier = tiers[index];
+            FeeConfigurationValidation.ValidateMoney(tier.Fee, nameof(configuration.Tiers));
+            if (index < tiers.Count - 1)
+            {
+                if (tier.UpTo is { } boundary)
+                {
+                    FeeConfigurationValidation.ValidateMoney(
+                        boundary,
+                        nameof(configuration.Tiers));
+                }
+
+                if (tier.UpTo is null || tier.UpTo <= (previousBoundary ?? 0m))
+                {
+                    throw new ArgumentException(
+                        "Tier boundaries must be positive and strictly increasing.",
+                        nameof(configuration.Tiers));
+                }
+
+                previousBoundary = tier.UpTo;
+            }
+        }
+    }
+
+    public decimal Calculate(FeeCalculationContext context)
+    {
+        FeeConfigurationValidation.ValidatePaymentAmount(context.PaymentAmount);
+        ValidateConfiguration(context.Rule);
+        var tier = FeeConfigurationValidation.ParseTiers(context.Rule.Tiers)
+            .First(item => item.UpTo is null || context.PaymentAmount <= item.UpTo.Value);
+        return FeeConfigurationValidation.RoundMoney(tier.Fee);
+    }
 }

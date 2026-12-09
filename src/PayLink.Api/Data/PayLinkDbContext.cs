@@ -25,6 +25,7 @@ public class PayLinkDbContext : DbContext
     public DbSet<BillInquiry> BillInquiries => Set<BillInquiry>();
     public DbSet<BatchFile> BatchFiles => Set<BatchFile>();
     public DbSet<Payment> Payments => Set<Payment>();
+    public DbSet<AgentCommission> AgentCommissions => Set<AgentCommission>();
     public DbSet<IdempotencyKey> IdempotencyKeys => Set<IdempotencyKey>();
     public DbSet<PaymentHistoryEvent> PaymentHistoryEvents => Set<PaymentHistoryEvent>();
     public DbSet<RetryAttempt> RetryAttempts => Set<RetryAttempt>();
@@ -60,6 +61,7 @@ public class PayLinkDbContext : DbContext
         modelBuilder.Entity<BillInquiry>().ToTable("BILL_INQUIRIES");
         modelBuilder.Entity<BatchFile>().ToTable("BATCH_FILES");
         modelBuilder.Entity<Payment>().ToTable("PAYMENTS");
+        modelBuilder.Entity<AgentCommission>().ToTable("AGENT_COMMISSIONS");
         modelBuilder.Entity<IdempotencyKey>().ToTable("IDEMPOTENCY_KEYS");
         modelBuilder.Entity<PaymentHistoryEvent>().ToTable("PAYMENT_HISTORY_EVENTS");
         modelBuilder.Entity<RetryAttempt>().ToTable("RETRY_ATTEMPTS");
@@ -245,6 +247,34 @@ public class PayLinkDbContext : DbContext
             .WithMany()
             .HasForeignKey(x => x.BatchFileId)
             .IsRequired(false);
+
+        modelBuilder.Entity<AgentCommission>()
+            .HasKey(x => x.PaymentId);
+
+        modelBuilder.Entity<AgentCommission>()
+            .HasIndex(x => x.LedgerEntryId)
+            .IsUnique()
+            .HasFilter("[LedgerEntryId] IS NOT NULL");
+
+        modelBuilder.Entity<AgentCommission>()
+            .HasOne<Payment>()
+            .WithOne()
+            .HasForeignKey<AgentCommission>(x => x.PaymentId);
+
+        modelBuilder.Entity<AgentCommission>()
+            .HasOne<Agent>()
+            .WithMany()
+            .HasForeignKey(x => x.AgentId);
+
+        modelBuilder.Entity<AgentCommission>()
+            .HasOne<LedgerEntry>()
+            .WithOne()
+            .HasForeignKey<AgentCommission>(x => x.LedgerEntryId)
+            .IsRequired(false);
+
+        modelBuilder.Entity<FeeRule>()
+            .HasIndex(x => x.ServiceId)
+            .IsUnique();
 
         // Idempotency
         modelBuilder.Entity<IdempotencyKey>()

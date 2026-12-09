@@ -16,9 +16,10 @@ public sealed class FeesAndCommissionsServiceTests
         var service = electricity ? fixture.Electricity : fixture.Water;
 
         var result = await fixture.Service.CalculateFeeAsync(
-            new FeeCalculationRequest(service.ServiceId, 120m, DateTime.UtcNow));
+            new FeeCalculationRequest(service.ServiceId, 120m));
 
         Assert.Equal(expectedFee, result.Fee);
+        Assert.Equal("EGP", result.Currency);
     }
 
     [Theory]
@@ -29,9 +30,28 @@ public sealed class FeesAndCommissionsServiceTests
         await using var fixture = await FeesAndCommissionsTestFixture.CreateAsync();
 
         var result = await fixture.Service.CalculateFeeAsync(
-            new FeeCalculationRequest(fixture.Mobile.ServiceId, amount, DateTime.UtcNow));
+            new FeeCalculationRequest(fixture.Mobile.ServiceId, amount));
 
         Assert.Equal(expectedFee, result.Fee);
+    }
+
+    [Fact]
+    public async Task Percentage_fee_rounds_midpoints_away_from_zero()
+    {
+        await using var fixture = await FeesAndCommissionsTestFixture.CreateAsync();
+        await fixture.Service.UpdateFeeRuleAsync(new UpdateFeeRuleRequest(
+            fixture.Mobile.FeeRuleId,
+            fixture.AdminId,
+            FeeRuleType.Percentage,
+            0.5m,
+            0m,
+            "[]",
+            "Rounding test configuration"));
+
+        var result = await fixture.Service.CalculateFeeAsync(
+            new FeeCalculationRequest(fixture.Mobile.ServiceId, 1m));
+
+        Assert.Equal(0.01m, result.Fee);
     }
 
     [Theory]
@@ -43,7 +63,7 @@ public sealed class FeesAndCommissionsServiceTests
         await using var fixture = await FeesAndCommissionsTestFixture.CreateAsync();
 
         var result = await fixture.Service.CalculateFeeAsync(
-            new FeeCalculationRequest(fixture.Internet.ServiceId, amount, DateTime.UtcNow));
+            new FeeCalculationRequest(fixture.Internet.ServiceId, amount));
 
         Assert.Equal(expectedFee, result.Fee);
     }
@@ -52,12 +72,11 @@ public sealed class FeesAndCommissionsServiceTests
     public async Task Active_applicable_promotion_waives_the_fee()
     {
         await using var fixture = await FeesAndCommissionsTestFixture.CreateAsync();
-        var day = DateOnly.FromDateTime(DateTime.UtcNow);
+        var day = fixture.Today;
         await fixture.AddPromotionAsync(fixture.Electricity.BillerId, day.AddDays(-1), day.AddDays(1));
 
         var result = await fixture.Service.CalculateFeeAsync(
-            new FeeCalculationRequest(
-                fixture.Electricity.ServiceId, 120m, day.ToDateTime(new TimeOnly(12, 0), DateTimeKind.Utc)));
+            new FeeCalculationRequest(fixture.Electricity.ServiceId, 120m));
 
         Assert.Equal(0m, result.Fee);
         Assert.NotNull(result.PromotionId);
@@ -69,14 +88,13 @@ public sealed class FeesAndCommissionsServiceTests
     public async Task Expired_and_future_promotions_do_not_apply(int dayOffset)
     {
         await using var fixture = await FeesAndCommissionsTestFixture.CreateAsync();
-        var day = DateOnly.FromDateTime(DateTime.UtcNow);
+        var day = fixture.Today;
         var start = dayOffset < 0 ? day.AddDays(-3) : day.AddDays(2);
         var end = dayOffset < 0 ? day.AddDays(-2) : day.AddDays(3);
         await fixture.AddPromotionAsync(fixture.Electricity.BillerId, start, end);
 
         var result = await fixture.Service.CalculateFeeAsync(
-            new FeeCalculationRequest(
-                fixture.Electricity.ServiceId, 120m, day.ToDateTime(new TimeOnly(12, 0), DateTimeKind.Utc)));
+            new FeeCalculationRequest(fixture.Electricity.ServiceId, 120m));
 
         Assert.Equal(2.50m, result.Fee);
         Assert.Null(result.PromotionId);
@@ -86,12 +104,11 @@ public sealed class FeesAndCommissionsServiceTests
     public async Task Promotion_for_another_biller_does_not_apply()
     {
         await using var fixture = await FeesAndCommissionsTestFixture.CreateAsync();
-        var day = DateOnly.FromDateTime(DateTime.UtcNow);
+        var day = fixture.Today;
         await fixture.AddPromotionAsync(fixture.Water.BillerId, day, day);
 
         var result = await fixture.Service.CalculateFeeAsync(
-            new FeeCalculationRequest(
-                fixture.Electricity.ServiceId, 120m, day.ToDateTime(new TimeOnly(12, 0), DateTimeKind.Utc)));
+            new FeeCalculationRequest(fixture.Electricity.ServiceId, 120m));
 
         Assert.Equal(2.50m, result.Fee);
         Assert.Null(result.PromotionId);
@@ -103,14 +120,13 @@ public sealed class FeesAndCommissionsServiceTests
     public async Task Promotion_start_and_end_dates_are_inclusive(int boundary)
     {
         await using var fixture = await FeesAndCommissionsTestFixture.CreateAsync();
-        var day = DateOnly.FromDateTime(DateTime.UtcNow);
+        var day = fixture.Today;
         var start = boundary == 0 ? day : day.AddDays(-1);
         var end = boundary == 1 ? day : day.AddDays(1);
         await fixture.AddPromotionAsync(fixture.Electricity.BillerId, start, end);
 
         var result = await fixture.Service.CalculateFeeAsync(
-            new FeeCalculationRequest(
-                fixture.Electricity.ServiceId, 120m, day.ToDateTime(new TimeOnly(12, 0), DateTimeKind.Utc)));
+            new FeeCalculationRequest(fixture.Electricity.ServiceId, 120m));
 
         Assert.Equal(0m, result.Fee);
     }
@@ -126,9 +142,22 @@ public sealed class FeesAndCommissionsServiceTests
         Assert.NotNull(result);
         Assert.Equal(payment.Fee, result.Fee);
         Assert.Equal(1.00m, result.Commission);
-        Assert.Single(await fixture.DbContext.LedgerEntries
+        Assert.Equal(1m, (await fixture.DbContext.Payments.SingleAsync(item => item.Id == payment.Id))
+            .CommissionAmount);
+        var commissionEntry = await fixture.DbContext.LedgerEntries
             .Where(item => item.Type == "COMMISSION" && item.PaymentId == payment.Id)
+            .SingleAsync();
+        Assert.Equal(fixture.AgentWalletId, commissionEntry.WalletId);
+        Assert.Equal(1m, commissionEntry.Amount);
+        Assert.Equal(result.LedgerEntryId, commissionEntry.Id);
+        Assert.Single(await fixture.DbContext.AgentCommissions
+            .Where(item => item.PaymentId == payment.Id)
             .ToListAsync());
+        var commissionAudit = await fixture.DbContext.AuditLogEntries
+            .Where(item => item.EntityId == commissionEntry.Id)
+            .SingleAsync();
+        Assert.Equal(fixture.AdminId, commissionAudit.ActorUserId);
+        Assert.Equal("AgentCommissionCredited", commissionAudit.Action);
     }
 
     [Fact]
@@ -141,6 +170,12 @@ public sealed class FeesAndCommissionsServiceTests
 
         Assert.NotNull(result);
         Assert.Equal(0m, result.Commission);
+        Assert.Empty(await fixture.DbContext.LedgerEntries
+            .Where(item => item.Type == "COMMISSION" && item.PaymentId == payment.Id)
+            .ToListAsync());
+        Assert.Single(await fixture.DbContext.AgentCommissions
+            .Where(item => item.PaymentId == payment.Id && item.Amount == 0m)
+            .ToListAsync());
     }
 
     [Fact]
@@ -204,7 +239,7 @@ public sealed class FeesAndCommissionsServiceTests
 
         await fixture.Service.UpdateFeeRuleAsync(request);
         var nextCalculation = await fixture.Service.CalculateFeeAsync(
-            new FeeCalculationRequest(fixture.Electricity.ServiceId, 120m, DateTime.UtcNow));
+            new FeeCalculationRequest(fixture.Electricity.ServiceId, 120m));
         var persistedRule = await fixture.DbContext.FeeRules
             .SingleAsync(item => item.Id == fixture.Electricity.FeeRuleId);
         var unchangedPayment = await fixture.DbContext.Payments
@@ -246,7 +281,7 @@ public sealed class FeesAndCommissionsServiceTests
 
         await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
             fixture.Service.CalculateFeeAsync(
-                new FeeCalculationRequest(fixture.Electricity.ServiceId, amount, DateTime.UtcNow)));
+                new FeeCalculationRequest(fixture.Electricity.ServiceId, amount)));
     }
 
     [Theory]
@@ -268,7 +303,7 @@ public sealed class FeesAndCommissionsServiceTests
             tiers,
             "Invalid configuration attempt");
 
-        await Assert.ThrowsAsync<ArgumentException>(() => fixture.Service.UpdateFeeRuleAsync(request));
+        await Assert.ThrowsAnyAsync<ArgumentException>(() => fixture.Service.UpdateFeeRuleAsync(request));
 
         Assert.Equal(2.50m, (await fixture.DbContext.FeeRules
             .SingleAsync(item => item.Id == fixture.Electricity.FeeRuleId)).Value);
@@ -294,5 +329,231 @@ public sealed class FeesAndCommissionsServiceTests
         Assert.Equal(fixture.AdminId, audit.ActorUserId);
         Assert.Equal("FeeRuleUpdated", audit.Action);
         Assert.Equal("Approved change request", audit.Why);
+    }
+
+    [Fact]
+    public async Task Spoofed_administrator_identity_is_rejected()
+    {
+        await using var fixture = await FeesAndCommissionsTestFixture.CreateAsync();
+        var request = new UpdateFeeRuleRequest(
+            fixture.Electricity.FeeRuleId,
+            fixture.CustomerId,
+            FeeRuleType.Fixed,
+            3m,
+            0m,
+            "[]",
+            "Spoofed actor attempt");
+
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+            fixture.Service.UpdateFeeRuleAsync(request));
+    }
+
+    [Fact]
+    public async Task Anonymous_user_cannot_update_fee_rule()
+    {
+        await using var fixture = await FeesAndCommissionsTestFixture.CreateAsync();
+        fixture.ActorContext.SignOut();
+        var request = new UpdateFeeRuleRequest(
+            fixture.Electricity.FeeRuleId,
+            fixture.AdminId,
+            FeeRuleType.Fixed,
+            3m,
+            0m,
+            "[]",
+            "Anonymous update attempt");
+
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+            fixture.Service.UpdateFeeRuleAsync(request));
+    }
+
+    [Fact]
+    public async Task Missing_fee_rule_is_rejected()
+    {
+        await using var fixture = await FeesAndCommissionsTestFixture.CreateAsync();
+        var feeRule = await fixture.DbContext.FeeRules
+            .SingleAsync(item => item.Id == fixture.Electricity.FeeRuleId);
+        fixture.DbContext.FeeRules.Remove(feeRule);
+        await fixture.DbContext.SaveChangesAsync();
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            fixture.Service.CalculateFeeAsync(
+                new FeeCalculationRequest(fixture.Electricity.ServiceId, 120m)));
+    }
+
+    [Fact]
+    public async Task Inactive_service_is_rejected()
+    {
+        await using var fixture = await FeesAndCommissionsTestFixture.CreateAsync();
+        var service = await fixture.DbContext.BillerServices
+            .SingleAsync(item => item.Id == fixture.Electricity.ServiceId);
+        service.Status = "DISABLED";
+        await fixture.DbContext.SaveChangesAsync();
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            fixture.Service.CalculateFeeAsync(
+                new FeeCalculationRequest(fixture.Electricity.ServiceId, 120m)));
+    }
+
+    [Fact]
+    public async Task Invalid_persisted_fee_rule_is_rejected()
+    {
+        await using var fixture = await FeesAndCommissionsTestFixture.CreateAsync();
+        var rule = await fixture.DbContext.FeeRules
+            .SingleAsync(item => item.Id == fixture.Electricity.FeeRuleId);
+        rule.Type = "Promotional";
+        await fixture.DbContext.SaveChangesAsync();
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            fixture.Service.CalculateFeeAsync(
+                new FeeCalculationRequest(fixture.Electricity.ServiceId, 120m)));
+    }
+
+    [Fact]
+    public async Task Ambiguous_fee_rules_are_rejected()
+    {
+        await using var fixture = await FeesAndCommissionsTestFixture.CreateAsync();
+        fixture.DbContext.FeeRules.Add(new FeeRule
+        {
+            Id = Guid.NewGuid(),
+            ServiceId = fixture.Electricity.ServiceId,
+            Type = "Fixed",
+            Value = 3m,
+            MinFee = 0m,
+            Tiers = "[]"
+        });
+        await fixture.DbContext.SaveChangesAsync();
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            fixture.Service.CalculateFeeAsync(
+                new FeeCalculationRequest(fixture.Electricity.ServiceId, 120m)));
+    }
+
+    [Fact]
+    public async Task Multiple_active_promotions_are_rejected_as_ambiguous()
+    {
+        await using var fixture = await FeesAndCommissionsTestFixture.CreateAsync();
+        var day = fixture.Today;
+        await fixture.AddPromotionAsync(fixture.Electricity.BillerId, day.AddDays(-1), day.AddDays(1));
+        await fixture.AddPromotionAsync(fixture.Electricity.BillerId, day, day.AddDays(2));
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            fixture.Service.CalculateFeeAsync(
+                new FeeCalculationRequest(fixture.Electricity.ServiceId, 120m)));
+    }
+
+    [Theory]
+    [InlineData("[{\"upTo\":200,\"fee\":2}]")]
+    [InlineData("[{\"upTo\":200,\"fee\":2},{\"upTo\":100,\"fee\":3},{\"upTo\":null,\"fee\":4}]")]
+    [InlineData("[{\"upTo\":200,\"fee\":-2},{\"upTo\":null,\"fee\":4}]")]
+    [InlineData("[{\"upTo\":null,\"fee\":2},{\"upTo\":200,\"fee\":4}]")]
+    public async Task Invalid_tier_boundaries_and_fees_are_rejected(string tiers)
+    {
+        await using var fixture = await FeesAndCommissionsTestFixture.CreateAsync();
+        var request = new UpdateFeeRuleRequest(
+            fixture.Internet.FeeRuleId,
+            fixture.AdminId,
+            FeeRuleType.Tiered,
+            0m,
+            0m,
+            tiers,
+            "Invalid tier test");
+
+        await Assert.ThrowsAnyAsync<ArgumentException>(() =>
+            fixture.Service.UpdateFeeRuleAsync(request));
+
+        Assert.Equal("Tiered", (await fixture.DbContext.FeeRules
+            .SingleAsync(item => item.Id == fixture.Internet.FeeRuleId)).Type);
+    }
+
+    [Fact]
+    public async Task Promotional_fee_rule_cannot_bypass_promotion_eligibility()
+    {
+        await using var fixture = await FeesAndCommissionsTestFixture.CreateAsync();
+        var request = new UpdateFeeRuleRequest(
+            fixture.Electricity.FeeRuleId,
+            fixture.AdminId,
+            FeeRuleType.Promotional,
+            0m,
+            0m,
+            "[]",
+            "Invalid unrestricted promotion");
+
+        await Assert.ThrowsAnyAsync<ArgumentException>(() =>
+            fixture.Service.UpdateFeeRuleAsync(request));
+    }
+
+    [Fact]
+    public async Task Provisioning_creates_a_rule_once_and_never_overwrites_admin_changes()
+    {
+        await using var fixture = await FeesAndCommissionsTestFixture.CreateAsync();
+        var original = await fixture.DbContext.FeeRules
+            .SingleAsync(item => item.Id == fixture.Electricity.FeeRuleId);
+        fixture.DbContext.FeeRules.Remove(original);
+        await fixture.DbContext.SaveChangesAsync();
+        var provisioningRequest = new FeeRuleProvisioningRequest(
+            fixture.Electricity.ServiceId,
+            FeeRuleType.Fixed,
+            2.50m,
+            0m,
+            "[]");
+
+        var provisioned = await fixture.Service.ProvisionFeeRuleIfMissingAsync(provisioningRequest);
+        await fixture.Service.UpdateFeeRuleAsync(new UpdateFeeRuleRequest(
+            provisioned.FeeRuleId,
+            fixture.AdminId,
+            FeeRuleType.Fixed,
+            3m,
+            0m,
+            "[]",
+            "Administrator configuration"));
+        var repeatedProvisioning = await fixture.Service.ProvisionFeeRuleIfMissingAsync(provisioningRequest);
+
+        Assert.Equal(provisioned.FeeRuleId, repeatedProvisioning.FeeRuleId);
+        Assert.Equal(3m, (await fixture.DbContext.FeeRules
+            .SingleAsync(item => item.Id == provisioned.FeeRuleId)).Value);
+    }
+
+    [Fact]
+    public async Task Quote_is_read_only_and_uses_server_time()
+    {
+        await using var fixture = await FeesAndCommissionsTestFixture.CreateAsync();
+        var quote = await fixture.Service.CalculateFeeQuoteAsync(
+            new FeeCalculationRequest(fixture.Electricity.ServiceId, 120m));
+
+        Assert.Equal(fixture.CurrentTimeUtc, quote.QuotedAtUtc);
+        Assert.Equal(2.50m, quote.Fee);
+        Assert.Equal("EGP", quote.Currency);
+    }
+
+    [Fact]
+    public async Task Commission_processing_requires_a_trusted_actor()
+    {
+        await using var fixture = await FeesAndCommissionsTestFixture.CreateAsync();
+        var payment = await fixture.CreatePaymentAsync(agentId: fixture.AgentId);
+        fixture.ActorContext.Authenticate(fixture.CustomerId, "Customer");
+
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+            fixture.Service.ProcessAgentCommissionAsync(payment.Id));
+    }
+
+    [Fact]
+    public async Task Commission_uses_the_persisted_payment_fee_not_the_current_fee_rule()
+    {
+        await using var fixture = await FeesAndCommissionsTestFixture.CreateAsync();
+        var payment = await fixture.CreatePaymentAsync(agentId: fixture.AgentId, fee: 2.50m);
+        await fixture.Service.UpdateFeeRuleAsync(new UpdateFeeRuleRequest(
+            fixture.Electricity.FeeRuleId,
+            fixture.AdminId,
+            FeeRuleType.Fixed,
+            9m,
+            0m,
+            "[]",
+            "Changed future fee"));
+
+        var commission = await fixture.Service.ProcessAgentCommissionAsync(payment.Id);
+
+        Assert.NotNull(commission);
+        Assert.Equal(2.50m, commission.Fee);
+        Assert.Equal(1m, commission.Commission);
     }
 }

@@ -173,6 +173,15 @@ public class Payment
     public DateTime UpdatedAt { get; set; }
 }
 
+public class AgentCommission
+{
+    public Guid PaymentId { get; set; }
+    public Guid AgentId { get; set; }
+    public Guid? LedgerEntryId { get; set; }
+    public decimal Amount { get; set; }
+    public DateTime CreatedAt { get; set; }
+}
+
 // 16. IDEMPOTENCY_KEYS
 public class IdempotencyKey
 {

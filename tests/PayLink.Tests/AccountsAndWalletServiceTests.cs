@@ -140,6 +140,33 @@ public sealed class AccountsAndWalletServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task Commission_ledger_entry_increases_available_balance()
+    {
+        var customer = await CreateCustomerAsync();
+        var support = await CreateSupportActorAsync();
+        _actorContext.Authenticate(support, "Support");
+        _dbContext.LedgerEntries.Add(new LedgerEntry
+        {
+            Id = Guid.NewGuid(),
+            WalletId = customer.WalletId,
+            Type = "COMMISSION",
+            Amount = 1m,
+            Currency = "EGP",
+            Reason = "Agent commission",
+            CreatedAt = DateTime.UtcNow
+        });
+        await _dbContext.SaveChangesAsync();
+
+        var balance = await _service.GetWalletBalanceAsync(customer.UserId);
+
+        Assert.Equal(1m, balance.AvailableBalance);
+        Assert.Equal(0m, balance.HeldBalance);
+        Assert.Contains(
+            await _service.GetTransactionHistoryAsync(customer.UserId),
+            entry => entry.Type == LedgerEntryType.Commission);
+    }
+
+    [Fact]
     public async Task Wallet_transaction_history_lists_ledger_movements()
     {
         var customer = await CreateCustomerAsync();

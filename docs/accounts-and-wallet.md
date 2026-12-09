@@ -57,8 +57,10 @@ Payment Processing should call the service contracts rather than write wallet or
 
 Persisted `LedgerEntry` rows are the balance source of truth; the wallet entity does not hold a mutable balance.
 
-- **Available** = credits + refunds + releases − holds − debits.
+- **Available** = credits + commissions + refunds + releases − holds − debits.
 - **Held** = holds − releases − captures.
+
+Agent commission entries use the `COMMISSION` ledger type. The balance calculation treats them as available credits, and transaction history exposes them as `LedgerEntryType.Commission`, so commission credits are reflected by the same ledger-derived wallet rules as other positive money movements.
 
 All amounts use `decimal`. Invalid or unsupported currency/amount requests are rejected. Credits, holds, releases, captures, top-ups, approved refunds, and their audit records are saved within the same transaction. Operation identifiers make retries idempotent; reusing an identifier with conflicting request details is rejected. Payment and hold identifiers are retained on the corresponding ledger operations where applicable.
 
@@ -112,13 +114,15 @@ dotnet test PayLink.sln --collect:"XPlat Code Coverage"
 
 Service tests in [`AccountsAndWalletServiceTests.cs`](../tests/PayLink.Tests/AccountsAndWalletServiceTests.cs) use isolated in-memory test data and test actor contexts. Three SQL Server integration tests in [`AccountsAndWalletSqlServerIntegrationTests.cs`](../tests/PayLink.Tests/AccountsAndWalletSqlServerIntegrationTests.cs) cover registration/wallet creation, ledger-derived balances, and concurrent holds through independent `PayLinkDbContext` instances. To run them, set `PAYLINK_TEST_SQLSERVER` in the test process to a SQL Server connection string for an account permitted to create and drop uniquely named test databases. Do not use the development database. If this variable is absent, those integration tests are skipped; no credential value is required in source control or documentation.
 
-Latest recorded run: **41 total, 38 passed, 0 failed, 3 skipped**. The three SQL Server tests were skipped because `PAYLINK_TEST_SQLSERVER` was unavailable. Cobertura reported:
+The prior AccountsAndWallet coverage run recorded **41 total, 38 passed, 0 failed, and 3 skipped**. The three SQL Server tests were skipped because `PAYLINK_TEST_SQLSERVER` was unavailable. That run's Cobertura report recorded:
 
 - Overall instrumented production source (`PayLink.Api`): **24.63%** (1,215/4,933 lines).
 - AccountsAndWallet module: **79.10%** (848/1,072 unique source lines).
 - AccountsAndWallet `Domain` folder: **71.43%** (10/14 lines).
 
-The project’s NFR-06 target is at least 70% line coverage for domain logic measured in CI. The `Domain` folder figure is above that threshold; most executable business rules are in `AccountsAndWalletService` in the Application layer, which had **83.82%** line coverage (715/853). CI currently does not collect coverage or enforce the NFR-06 threshold. Coverage is from the available test run and does not substitute for the skipped SQL Server execution.
+The project’s NFR-06 target is at least 70% line coverage for domain logic measured in CI. Most executable AccountsAndWallet business rules are in `AccountsAndWalletService` in the Application layer. The figures above are historical: coverage was not recollected after adding commission ledger balance handling, so they do not establish current branch coverage or current NFR-06 compliance. CI currently does not collect coverage or enforce the threshold.
+
+The latest full solution validation after commission ledger integration recorded **89 total, 84 passed, 0 failed, and 5 skipped**. Three skipped tests belong to AccountsAndWallet SQL Server integration; the remaining two belong to FeesAndCommissions. All were skipped because `PAYLINK_TEST_SQLSERVER` was unset, so the latest run does not verify SQL Server locking or migration behavior.
 
 ## Known limitations and integration blockers
 

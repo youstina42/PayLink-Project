@@ -28,7 +28,7 @@ public sealed class FeesAndCommissionsSqlServerIntegrationTests
             "[]",
             "Integration-test change"));
         var calculation = await service.CalculateFeeAsync(
-            new FeeCalculationRequest(serviceId, 120m, DateTime.UtcNow));
+            new FeeCalculationRequest(serviceId, 120m));
         var persistedRule = await database.Context.FeeRules
             .AsNoTracking()
             .SingleAsync(item => item.Id == ruleId);
@@ -51,6 +51,15 @@ public sealed class FeesAndCommissionsSqlServerIntegrationTests
         paymentEntity.AgentId = agent.UserId;
         paymentEntity.Fee = 2.50m;
         paymentEntity.Total = 102.50m;
+        var systemActorId = Guid.NewGuid();
+        database.Context.Users.Add(new User
+        {
+            Id = systemActorId,
+            Name = "Integration test payment processor",
+            Role = "System",
+            PasswordHash = "test-hash",
+            CreatedAt = DateTime.UtcNow
+        });
         database.Context.Wallets.Add(new Wallet
         {
             Id = Guid.NewGuid(),
@@ -61,7 +70,7 @@ public sealed class FeesAndCommissionsSqlServerIntegrationTests
         await database.Context.SaveChangesAsync();
 
         var actorContext = new TestAccountsAndWalletActorContext();
-        actorContext.Authenticate(agent.UserId, "Agent");
+        actorContext.Authenticate(systemActorId, "System");
         await Task.WhenAll(Enumerable.Range(0, 2).Select(async _ =>
         {
             await using var context = database.CreateContext();
@@ -80,6 +89,16 @@ public sealed class FeesAndCommissionsSqlServerIntegrationTests
             .Where(item => item.Id == commissionEntries[0].WalletId)
             .Select(item => item.OwnerUserId)
             .Single());
+        Assert.Equal(1m, await verificationContext.Payments
+            .Where(item => item.Id == payment.Id)
+            .Select(item => item.CommissionAmount)
+            .SingleAsync());
+        Assert.Single(await verificationContext.AgentCommissions
+            .Where(item => item.PaymentId == payment.Id)
+            .ToListAsync());
+        Assert.Single(await verificationContext.AuditLogEntries
+            .Where(item => item.EntityId == commissionEntries[0].Id)
+            .ToListAsync());
     }
 
     private static async Task<(Guid AdminId, Guid ServiceId, Guid RuleId)> SeedFeeRuleAsync(
@@ -143,5 +162,8 @@ public sealed class FeesAndCommissionsSqlServerIntegrationTests
                 new PercentageFeeStrategy(),
                 new TieredFeeStrategy(),
                 new PromotionalFeeStrategy()
-            });
+            },
+            new PayLink.Api.Modules.AccountsAndWallet.Infrastructure.Persistence.EfAccountsAndWalletRepository(
+                dbContext),
+            TimeProvider.System);
 }

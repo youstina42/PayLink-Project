@@ -288,6 +288,141 @@ public sealed class BillerCatalogServiceTests
     }
 
     [Fact]
+    public async Task Create_service_rejects_duplicate_name_under_the_same_biller()
+    {
+        var repository = new FakeBillerCatalogRepository();
+        var biller = CreateBiller("Utility");
+        repository.Billers.Add(biller);
+        repository.Services.Add(CreateServiceEntity(biller.Id, "Electricity"));
+        var service = CreateService(repository);
+
+        await AssertFailureAsync(
+            () => service.CreateBillerServiceAsync(
+                biller.Id,
+                new CreateBillerServiceRequest
+                {
+                    Name = "Electricity",
+                    MinAmount = 1m,
+                    MaxAmount = 100m
+                }),
+            BillerCatalogErrorKind.Conflict,
+            "A service with this name already exists for this biller.");
+    }
+
+    [Theory]
+    [InlineData("ELECTRICITY")]
+    [InlineData(" electricity ")]
+    public async Task Create_service_rejects_duplicate_name_ignoring_case_and_surrounding_whitespace(
+        string duplicateName)
+    {
+        var repository = new FakeBillerCatalogRepository();
+        var biller = CreateBiller("Utility");
+        repository.Billers.Add(biller);
+        repository.Services.Add(CreateServiceEntity(biller.Id, "Electricity"));
+        var service = CreateService(repository);
+
+        await AssertFailureAsync(
+            () => service.CreateBillerServiceAsync(
+                biller.Id,
+                new CreateBillerServiceRequest
+                {
+                    Name = duplicateName,
+                    MinAmount = 1m,
+                    MaxAmount = 100m
+                }),
+            BillerCatalogErrorKind.Conflict,
+            "A service with this name already exists for this biller.");
+    }
+
+    [Fact]
+    public async Task Create_service_allows_the_same_name_under_different_billers()
+    {
+        var repository = new FakeBillerCatalogRepository();
+        var firstBiller = CreateBiller("First");
+        var secondBiller = CreateBiller("Second");
+        repository.Billers.AddRange(firstBiller, secondBiller);
+        repository.Services.Add(CreateServiceEntity(firstBiller.Id, "Electricity"));
+        var service = CreateService(repository);
+
+        var result = await service.CreateBillerServiceAsync(
+            secondBiller.Id,
+            new CreateBillerServiceRequest
+            {
+                Name = "Electricity",
+                MinAmount = 1m,
+                MaxAmount = 100m
+            });
+
+        Assert.Equal(secondBiller.Id, result.BillerId);
+        Assert.Equal("Electricity", result.Name);
+    }
+
+    [Fact]
+    public async Task Create_service_allows_names_that_differ_by_accent()
+    {
+        var repository = new FakeBillerCatalogRepository();
+        var biller = CreateBiller("Utility");
+        repository.Billers.Add(biller);
+        repository.Services.Add(CreateServiceEntity(biller.Id, "Cafe"));
+        var service = CreateService(repository);
+
+        var result = await service.CreateBillerServiceAsync(
+            biller.Id,
+            new CreateBillerServiceRequest
+            {
+                Name = "Café",
+                MinAmount = 1m,
+                MaxAmount = 100m
+            });
+
+        Assert.Equal("Café", result.Name);
+    }
+
+    [Fact]
+    public async Task Create_service_accepts_a_name_with_200_utf16_code_units()
+    {
+        var repository = new FakeBillerCatalogRepository();
+        var biller = CreateBiller("Utility");
+        repository.Billers.Add(biller);
+        var service = CreateService(repository);
+        var name = new string('x', 200);
+
+        var result = await service.CreateBillerServiceAsync(
+            biller.Id,
+            new CreateBillerServiceRequest
+            {
+                Name = name,
+                MinAmount = 1m,
+                MaxAmount = 100m
+            });
+
+        Assert.Equal(200, result.Name.Length);
+        Assert.Equal(name, result.Name);
+    }
+
+    [Fact]
+    public async Task Create_service_rejects_a_name_with_201_utf16_code_units()
+    {
+        var repository = new FakeBillerCatalogRepository();
+        var biller = CreateBiller("Utility");
+        repository.Billers.Add(biller);
+        var service = CreateService(repository);
+        var name = new string('x', 201);
+
+        var exception = await Assert.ThrowsAsync<BillerCatalogException>(() =>
+            service.CreateBillerServiceAsync(
+                biller.Id,
+                new CreateBillerServiceRequest
+                {
+                    Name = name,
+                    MinAmount = 1m,
+                    MaxAmount = 100m
+                }));
+
+        Assert.Equal(BillerCatalogErrorKind.Validation, exception.Kind);
+    }
+
+    [Fact]
     public async Task Create_service_accepts_zero_minimum_and_equal_amounts_but_rejects_negative_minimum_and_zero_maximum()
     {
         var repository = new FakeBillerCatalogRepository();
@@ -418,6 +553,83 @@ public sealed class BillerCatalogServiceTests
                 new UpdateBillerServiceRequest { Name = "Updated", MinAmount = 1m, MaxAmount = 10m }),
             BillerCatalogErrorKind.NotFound,
             "Biller not found.");
+    }
+
+    [Fact]
+    public async Task Update_service_allows_its_own_name_unchanged()
+    {
+        var repository = new FakeBillerCatalogRepository();
+        var biller = CreateBiller("Utility");
+        var serviceEntity = CreateServiceEntity(biller.Id, "Electricity");
+        repository.Billers.Add(biller);
+        repository.Services.Add(serviceEntity);
+        var service = CreateService(repository);
+
+        var result = await service.UpdateBillerServiceAsync(
+            biller.Id,
+            serviceEntity.Id,
+            new UpdateBillerServiceRequest
+            {
+                Name = " Electricity ",
+                MinAmount = 5m,
+                MaxAmount = 250m
+            });
+
+        Assert.Equal(serviceEntity.Id, result.Id);
+        Assert.Equal("Electricity", result.Name);
+    }
+
+    [Fact]
+    public async Task Update_service_rejects_another_service_name_under_the_same_biller()
+    {
+        var repository = new FakeBillerCatalogRepository();
+        var biller = CreateBiller("Utility");
+        var serviceToUpdate = CreateServiceEntity(biller.Id, "Water");
+        var otherService = CreateServiceEntity(biller.Id, "Electricity");
+        repository.Billers.Add(biller);
+        repository.Services.AddRange(serviceToUpdate, otherService);
+        var service = CreateService(repository);
+
+        await AssertFailureAsync(
+            () => service.UpdateBillerServiceAsync(
+                biller.Id,
+                serviceToUpdate.Id,
+                new UpdateBillerServiceRequest
+                {
+                    Name = " electricity ",
+                    MinAmount = 1m,
+                    MaxAmount = 100m
+                }),
+            BillerCatalogErrorKind.Conflict,
+            "A service with this name already exists for this biller.");
+    }
+
+    [Fact]
+    public async Task Update_service_allows_a_name_used_under_a_different_biller()
+    {
+        var repository = new FakeBillerCatalogRepository();
+        var biller = CreateBiller("First");
+        var otherBiller = CreateBiller("Second");
+        var serviceToUpdate = CreateServiceEntity(biller.Id, "Water");
+        repository.Billers.AddRange(biller, otherBiller);
+        repository.Services.AddRange(
+            serviceToUpdate,
+            CreateServiceEntity(otherBiller.Id, "Electricity"));
+        var service = CreateService(repository);
+
+        var result = await service.UpdateBillerServiceAsync(
+            biller.Id,
+            serviceToUpdate.Id,
+            new UpdateBillerServiceRequest
+            {
+                Name = "Electricity",
+                MinAmount = 1m,
+                MaxAmount = 100m
+            });
+
+        Assert.Equal(serviceToUpdate.Id, result.Id);
+        Assert.Equal(biller.Id, result.BillerId);
+        Assert.Equal("Electricity", result.Name);
     }
 
     [Fact]

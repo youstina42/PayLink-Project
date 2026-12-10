@@ -32,6 +32,12 @@ public interface IBillerCatalogRepository
         Guid serviceId,
         CancellationToken cancellationToken = default);
 
+    Task<bool> BillerServiceNameExistsAsync(
+        Guid billerId,
+        string trimmedName,
+        Guid? excludedServiceId = null,
+        CancellationToken cancellationToken = default);
+
     Task<IReadOnlyList<RequiredField>> GetRequiredFieldsAsync(
         Guid serviceId,
         CancellationToken cancellationToken = default);

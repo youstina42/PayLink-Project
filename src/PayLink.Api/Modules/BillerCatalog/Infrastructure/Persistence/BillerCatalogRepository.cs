@@ -62,6 +62,19 @@ public sealed class BillerCatalogRepository : IBillerCatalogRepository
             service => service.BillerId == billerId && service.Id == serviceId,
             cancellationToken);
 
+    public Task<bool> BillerServiceNameExistsAsync(
+        Guid billerId,
+        string trimmedName,
+        Guid? excludedServiceId = null,
+        CancellationToken cancellationToken = default) =>
+        _dbContext.BillerServices.AnyAsync(
+            service => service.BillerId == billerId &&
+                       (!excludedServiceId.HasValue || service.Id != excludedServiceId.Value) &&
+                       EF.Functions.Collate(
+                           service.Name,
+                           "Latin1_General_100_CI_AS_SC") == trimmedName,
+            cancellationToken);
+
     public async Task<IReadOnlyList<RequiredField>> GetRequiredFieldsAsync(
         Guid serviceId,
         CancellationToken cancellationToken = default) =>

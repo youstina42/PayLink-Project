@@ -216,13 +216,23 @@ public sealed class BillerCatalogService : IBillerCatalogService
         }
 
         ValidateServiceName(request.Name);
+        var serviceName = request.Name.Trim();
+        ValidateServiceNameLength(serviceName);
         ValidateAmounts(request.MinAmount, request.MaxAmount);
+
+        if (await _repository.BillerServiceNameExistsAsync(
+                billerId,
+                serviceName,
+                cancellationToken: cancellationToken))
+        {
+            throw Conflict("A service with this name already exists for this biller.");
+        }
 
         var service = new BillerService
         {
             Id = Guid.NewGuid(),
             BillerId = billerId,
-            Name = request.Name.Trim(),
+            Name = serviceName,
             MinAmount = request.MinAmount,
             MaxAmount = request.MaxAmount,
             Status = "Active"
@@ -269,9 +279,20 @@ public sealed class BillerCatalogService : IBillerCatalogService
 
         var service = await GetBillerServiceEntityAsync(billerId, serviceId, cancellationToken);
         ValidateServiceName(request.Name);
+        var serviceName = request.Name.Trim();
+        ValidateServiceNameLength(serviceName);
         ValidateAmounts(request.MinAmount, request.MaxAmount);
 
-        service.Name = request.Name.Trim();
+        if (await _repository.BillerServiceNameExistsAsync(
+                billerId,
+                serviceName,
+                service.Id,
+                cancellationToken))
+        {
+            throw Conflict("A service with this name already exists for this biller.");
+        }
+
+        service.Name = serviceName;
         service.MinAmount = request.MinAmount;
         service.MaxAmount = request.MaxAmount;
 
@@ -545,6 +566,14 @@ public sealed class BillerCatalogService : IBillerCatalogService
         if (string.IsNullOrWhiteSpace(name))
         {
             throw Validation("Service name is required.");
+        }
+    }
+
+    private static void ValidateServiceNameLength(string trimmedName)
+    {
+        if (trimmedName.Length > 200)
+        {
+            throw Validation("Service name cannot exceed 200 UTF-16 code units.");
         }
     }
 

@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using PayLink.Api.Data;
@@ -53,29 +54,126 @@ public sealed class PaymentProcessingService : IPaymentProcessingService
         var effectiveInputs = await ResolveBillerInputsAsync(request, cancellationToken);
         var fingerprint = PaymentRequestFingerprint.Compute(request, effectiveInputs);
 
-        var existing = await _dbContext.IdempotencyKeys
-            .AsNoTracking()
-            .SingleOrDefaultAsync(candidate => candidate.Key == key, cancellationToken);
-
+        var existing = await FindIdempotencyKeyAsync(key, cancellationToken);
         if (existing is not null)
         {
-            return await BuildOutcomeAsync(
-                existing,
-                request,
-                fingerprint,
-                isReplay: true,
-                cancellationToken);
+            return await CreateReplayOutcomeAsync(existing, request, fingerprint, cancellationToken);
         }
 
         var paymentId = Guid.NewGuid();
         var now = DateTime.UtcNow;
+        var payment = await BuildPendingPaymentAsync(request, paymentId, now, cancellationToken);
+        var idempotencyKey = BuildIdempotencyKey(key, request.CustomerId, paymentId, fingerprint, now);
+
+        _dbContext.Payments.Add(payment);
+        _dbContext.IdempotencyKeys.Add(idempotencyKey);
+
+        try
+        {
+            // A single SaveChanges wraps both inserts in one transaction on
+            // SQL Server, so either the payment and its key both persist or neither.
+            await _dbContext.SaveChangesAsync(cancellationToken);
+        }
+        catch (Exception exception) when (exception is DbUpdateException or ArgumentException)
+        {
+            var replay = await TryResolveConcurrentReplayAsync(
+                key,
+                request,
+                fingerprint,
+                paymentId,
+                cancellationToken);
+
+            if (replay is null)
+            {
+                // Not a duplicate-key race (for example a different constraint),
+                // so surface the original failure unchanged.
+                throw;
+            }
+
+            return replay;
+        }
+
+        // Execute exactly once and only after the key is persisted, so a duplicate
+        // request can never run the money-moving pipeline a second time.
+        await _executionPipeline.ExecuteAsync(paymentId, cancellationToken);
+
+        var persisted = await _dbContext.Payments
+            .AsNoTracking()
+            .SingleAsync(candidate => candidate.Id == paymentId, cancellationToken);
+
+        return new CreatePaymentOutcome(ToResult(persisted), IsReplay: false);
+    }
+
+    private async Task<IdempotencyKey?> FindIdempotencyKeyAsync(
+        string key,
+        CancellationToken cancellationToken)
+    {
+        return await _dbContext.IdempotencyKeys
+            .AsNoTracking()
+            .SingleOrDefaultAsync(candidate => candidate.Key == key, cancellationToken);
+    }
+
+    private async Task<CreatePaymentOutcome?> TryResolveConcurrentReplayAsync(
+        string key,
+        CreatePaymentRequest request,
+        string fingerprint,
+        Guid attemptedPaymentId,
+        CancellationToken cancellationToken)
+    {
+        // Lost a uniqueness race: another request inserted the same key first.
+        // The InMemory provider throws ArgumentException instead of
+        // DbUpdateException and ignores transactions, so its losing insert may
+        // have left an orphan payment behind; SQL Server rolls the transaction
+        // back and the orphan lookup below is simply empty.
+        _dbContext.ChangeTracker.Clear();
+
+        var winningKey = await FindIdempotencyKeyAsync(key, cancellationToken);
+        if (winningKey is null)
+        {
+            return null;
+        }
+
+        await RemoveOrphanPaymentAsync(attemptedPaymentId, winningKey.PaymentId, cancellationToken);
+
+        return await CreateReplayOutcomeAsync(winningKey, request, fingerprint, cancellationToken);
+    }
+
+    private async Task<CreatePaymentOutcome> CreateReplayOutcomeAsync(
+        IdempotencyKey existing,
+        CreatePaymentRequest request,
+        string fingerprint,
+        CancellationToken cancellationToken)
+    {
+        // Check ownership and identity before loading the payment so another
+        // customer's payment is never read, let alone returned.
+        if (existing.CustomerId != request.CustomerId ||
+            !string.Equals(existing.RequestHash, fingerprint, StringComparison.Ordinal))
+        {
+            throw new PaymentIdempotencyConflictException();
+        }
+
+        var payment = await _dbContext.Payments
+            .AsNoTracking()
+            .SingleOrDefaultAsync(candidate => candidate.Id == existing.PaymentId, cancellationToken)
+            ?? throw new InvalidOperationException(
+                "The stored idempotency key references a payment that no longer exists.");
+
+        return new CreatePaymentOutcome(ToResult(payment), IsReplay: true);
+    }
+
+    private async Task<Payment> BuildPendingPaymentAsync(
+        CreatePaymentRequest request,
+        Guid paymentId,
+        DateTime now,
+        CancellationToken cancellationToken)
+    {
         var snapshot = await _dbContext.BillerServices
             .AsNoTracking()
             .Where(service => service.Id == request.ServiceId)
             .Select(service => new { service.MinAmount, service.MaxAmount })
             .SingleOrDefaultAsync(cancellationToken);
 
-        var payment = new Payment
+        return new Payment
         {
             Id = paymentId,
             Reference = NewReference(now),
@@ -96,88 +194,23 @@ public sealed class PaymentProcessingService : IPaymentProcessingService
             CreatedAt = now,
             UpdatedAt = now
         };
+    }
 
-        var idempotencyKey = new IdempotencyKey
+    private static IdempotencyKey BuildIdempotencyKey(
+        string key,
+        Guid customerId,
+        Guid paymentId,
+        string fingerprint,
+        DateTime now)
+    {
+        return new IdempotencyKey
         {
             Key = key,
-            CustomerId = request.CustomerId,
+            CustomerId = customerId,
             PaymentId = paymentId,
             RequestHash = fingerprint,
             CreatedAt = now
         };
-
-        _dbContext.Payments.Add(payment);
-        _dbContext.IdempotencyKeys.Add(idempotencyKey);
-
-        try
-        {
-            // A single SaveChanges wraps both inserts in one transaction on
-            // SQL Server, so either the payment and its key both persist or neither.
-            await _dbContext.SaveChangesAsync(cancellationToken);
-        }
-        catch (Exception exception) when (exception is DbUpdateException or ArgumentException)
-        {
-            // Lost a uniqueness race: another request inserted the same key first.
-            // The InMemory provider throws ArgumentException instead of
-            // DbUpdateException and ignores transactions, so its losing insert may
-            // have left an orphan payment behind; SQL Server rolls the transaction
-            // back and the orphan lookup below is simply empty.
-            _dbContext.ChangeTracker.Clear();
-
-            var winningKey = await _dbContext.IdempotencyKeys
-                .AsNoTracking()
-                .SingleOrDefaultAsync(candidate => candidate.Key == key, cancellationToken);
-
-            if (winningKey is null)
-            {
-                // Not a duplicate-key race (for example a different constraint),
-                // so surface the original failure unchanged.
-                throw;
-            }
-
-            await RemoveOrphanPaymentAsync(paymentId, winningKey.PaymentId, cancellationToken);
-
-            return await BuildOutcomeAsync(
-                winningKey,
-                request,
-                fingerprint,
-                isReplay: true,
-                cancellationToken);
-        }
-
-        // Execute exactly once and only after the key is persisted, so a duplicate
-        // request can never run the money-moving pipeline a second time.
-        await _executionPipeline.ExecuteAsync(paymentId, cancellationToken);
-
-        var persisted = await _dbContext.Payments
-            .AsNoTracking()
-            .SingleAsync(candidate => candidate.Id == paymentId, cancellationToken);
-
-        return new CreatePaymentOutcome(ToResult(persisted), IsReplay: false);
-    }
-
-    private async Task<CreatePaymentOutcome> BuildOutcomeAsync(
-        IdempotencyKey existing,
-        CreatePaymentRequest request,
-        string fingerprint,
-        bool isReplay,
-        CancellationToken cancellationToken)
-    {
-        // Check ownership and identity before loading the payment so another
-        // customer's payment is never read, let alone returned.
-        if (existing.CustomerId != request.CustomerId ||
-            !string.Equals(existing.RequestHash, fingerprint, StringComparison.Ordinal))
-        {
-            throw new PaymentIdempotencyConflictException();
-        }
-
-        var payment = await _dbContext.Payments
-            .AsNoTracking()
-            .SingleOrDefaultAsync(candidate => candidate.Id == existing.PaymentId, cancellationToken)
-            ?? throw new InvalidOperationException(
-                "The stored idempotency key references a payment that no longer exists.");
-
-        return new CreatePaymentOutcome(ToResult(payment), isReplay);
     }
 
     private async Task RemoveOrphanPaymentAsync(
@@ -343,6 +376,6 @@ public sealed class PaymentProcessingService : IPaymentProcessingService
 
     private static string NewReference(DateTime now)
     {
-        return $"PL-{now.ToString("yyyyMMddHHmmssfff", System.Globalization.CultureInfo.InvariantCulture)}-{Guid.NewGuid():N}";
+        return $"PL-{now.ToString("yyyyMMddHHmmssfff", CultureInfo.InvariantCulture)}-{Guid.NewGuid():N}";
     }
 }

@@ -2,7 +2,7 @@
 
 ## Responsibilities and scope
 
-The `FeesAndCommissions` module calculates biller fees from persisted `FeeRule` records, applies biller promotions, supports trusted fee-rule provisioning and administrator updates, and records commissions for completed agent payments. It reuses the shared `PayLinkDbContext` and existing biller, service, payment, wallet, ledger, user, and audit entities. It does not own biller provisioning, payment state transitions, or HTTP endpoints.
+The `FeesAndCommissions` module calculates biller fees from persisted `FeeRule` records, applies biller promotions, supports trusted fee-rule provisioning and administrator updates, and records commissions for completed agent payments. It reuses the shared `PayLinkDbContext` and existing biller, service, payment, wallet, ledger, user, and audit entities. It does not own biller provisioning or payment state transitions. Six HTTP mappings are implemented in the module Presentation layer, but production `Program.cs` does not register them.
 
 All amounts use `decimal` and EGP. Monetary results are rounded to two decimal places using `MidpointRounding.AwayFromZero`. Percentage values are stored as percentage points: `1.5` means 1.5%, calculated as `amount * (1.5 / 100)`.
 
@@ -11,12 +11,16 @@ All amounts use `decimal` and EGP. Monetary results are rounded to two decimal p
 ```text
 src/PayLink.Api/Modules/FeesAndCommissions/
 ├── Application/
+│   ├── Configuration/
+│   │   ├── FeesAndCommissionsOptions.cs
+│   │   └── InitialFeeRuleProvisioningOptions.cs
 │   ├── DTOs/
 │   │   └── FeesAndCommissionsDtos.cs
 │   ├── Interfaces/
 │   │   ├── IFeesAndCommissionsRepository.cs
 │   │   └── IFeesAndCommissionsService.cs
 │   └── Services/
+│       ├── InitialFeeRuleProvisioner.cs
 │       └── FeesAndCommissionsService.cs
 ├── Domain/
 │   ├── FeeCalculationTypes.cs
@@ -24,9 +28,12 @@ src/PayLink.Api/Modules/FeesAndCommissions/
 │   ├── PercentageFeeStrategy.cs
 │   ├── PromotionalFeeStrategy.cs
 │   └── TieredFeeStrategy.cs
-└── Infrastructure/
-    └── Persistence/
-        └── EfFeesAndCommissionsRepository.cs
+├── Infrastructure/
+│   └── Persistence/
+│       └── EfFeesAndCommissionsRepository.cs
+└── Presentation/
+    ├── FeesAndCommissionsApiDtos.cs
+    └── FeesAndCommissionsEndpoints.cs
 ```
 
 ## Architecture and implemented patterns
@@ -37,7 +44,7 @@ src/PayLink.Api/Modules/FeesAndCommissions/
 - **Persistence port — [`IFeesAndCommissionsRepository`](../src/PayLink.Api/Modules/FeesAndCommissions/Application/Interfaces/IFeesAndCommissionsRepository.cs):** exposes entity queries and adds. The shared AccountsAndWallet transaction boundary commits the scoped `PayLinkDbContext` changes atomically.
 - **EF implementation — [`EfFeesAndCommissionsRepository`](../src/PayLink.Api/Modules/FeesAndCommissions/Infrastructure/Persistence/EfFeesAndCommissionsRepository.cs):** uses the existing [`PayLinkDbContext`](../src/PayLink.Api/Data/PayLinkDbContext.cs). Financial operations use the existing AccountsAndWallet transaction and wallet-locking boundary.
 - **DTOs and service contract — [`FeesAndCommissionsDtos.cs`](../src/PayLink.Api/Modules/FeesAndCommissions/Application/DTOs/FeesAndCommissionsDtos.cs) and [`IFeesAndCommissionsService`](../src/PayLink.Api/Modules/FeesAndCommissions/Application/Interfaces/IFeesAndCommissionsService.cs):** define typed inputs and outputs for callers in other modules.
-- **Dependency injection:** `Program.cs` registers the service, repository, four strategy implementations, and `TimeProvider.System`. No FeesAndCommissions HTTP routes are mapped.
+- **Dependency injection:** `Program.cs` registers the service, repository, four strategy implementations, and `TimeProvider.System`. It does not yet bind the fee options, register/invoke the initial provisioner, or call `MapFeesAndCommissionsEndpoints`.
 
 The implemented patterns are Strategy, repository abstraction, constructor dependency injection, and database-backed idempotency. A new strategy is selected through the strategy map; adding a rule type also requires its enum value, strategy implementation, DI registration, configuration tests, and persisted rule provisioning. No new production DbContext or external dependency was introduced.
 
@@ -62,13 +69,39 @@ Fee values are read from the persisted `FEE_RULES` record associated with the re
 
 These are the required values for biller/service provisioning, not values seeded or overwritten by this module. The biller/service owner must call `ProvisionFeeRuleIfMissingAsync` with the appropriate service and rule values. Provisioning is create-if-missing, validates the configuration, requires a trusted persisted Admin or System actor, and leaves an existing administrator-edited rule unchanged. Calculations fail explicitly until a rule has been provisioned.
 
+`InitialFeeRuleProvisioner` builds the four initial rules from `InitialFeeRuleProvisioningOptions`. Defaults match the table above: electricity/water fixed 2.50 EGP; mobile 1.5% with 1 EGP minimum; internet 2 EGP through 200 EGP and 4 EGP above. The options section is `FeesAndCommissions:InitialFeeRules`. Its `ElectricityServiceId`, `WaterServiceId`, `MobileTopUpServiceId`, and `InternetServiceId` values must be actual, active `BillerService` IDs supplied by Biller Catalog; this module does not invent or seed catalog identities. Rule values can be overridden in configuration. All four IDs and rule configurations are validated before the first write. Each service operation commits independently; after a partial failure, rerun with the same IDs to retain completed rules and retry missing ones.
+
+The initial provisioner is not registered or invoked by production `Program.cs`. It uses the service's persisted Admin/System actor checks; do not invoke it in an unauthenticated startup scope or create a synthetic privileged user.
+
 `CalculateFeeAsync` is the payment-time calculation contract. Promotion eligibility uses the server-side `TimeProvider`, the service's associated biller, and inclusive `StartDate`/`EndDate` calendar-day bounds in UTC. An applicable promotion produces zero fee; multiple simultaneous promotions for the same biller are rejected as ambiguous. `CalculateFeeQuoteAsync` returns a distinct quote result with its server-generated quote timestamp; external callers cannot supply the evaluation date.
 
 `UpdateFeeRuleAsync` requires a matching authenticated actor ID, an Admin role in the trusted actor context, and a persisted `User.Role` of Admin. It validates the rule, persists the change, and writes an audit entry containing actor, timestamp, reason, and before/after values in the same transaction. Updates apply to subsequent calculations and do not rewrite stored payment fees or totals.
 
+### Promotion administration
+
+The persisted `Promotion` entity is used for zero-fee periods; no additional schema was added. The service and API support administrator-only list, detail, create, and date-update operations. A promotion must reference an existing biller, have non-default dates with `EndDate >= StartDate`, and not inclusively overlap another period for that biller. Create/update and their audit records share the existing serializable transaction. Applicable dates are inclusive, and dates outside the period use the persisted normal fee rule. Concurrent SQL Server writes are covered by a dedicated test, but were not executed in this current environment because the SQL test connection is unavailable.
+
+## Agent commission configuration
+
+`FeesAndCommissionsOptions.AgentCommissionRatePercent` is a decimal percentage from 0 to 100. Its default is **40%**, preserving prior behavior. The value is validated when the service is constructed; calculations use decimal arithmetic and the existing AwayFromZero cent rounding. The value is applied only to new commission records. Existing `AgentCommission` records and ledger credits remain the idempotency source when operations are retried after a configuration change.
+
+The configuration key is `FeesAndCommissions:AgentCommissionRatePercent`. For example, an environment-specific .NET configuration entry may set `FeesAndCommissions__AgentCommissionRatePercent=40`. Production `Program.cs` does not currently bind this option, so a custom value will not affect the running application until the binding described in [`person1-api.md`](./person1-api.md) is integrated. Payment limits are not configuration keys: they are persisted `LimitRule` rows updated through the Accounts and Wallet administrator mappings.
+
+The initial-rule options use these keys; replace each placeholder only with the corresponding ID already persisted by Biller Catalog:
+
+```text
+FeesAndCommissions__AgentCommissionRatePercent=40
+FeesAndCommissions__InitialFeeRules__ElectricityServiceId=<catalog-electricity-service-guid>
+FeesAndCommissions__InitialFeeRules__WaterServiceId=<catalog-water-service-guid>
+FeesAndCommissions__InitialFeeRules__MobileTopUpServiceId=<catalog-mobile-service-guid>
+FeesAndCommissions__InitialFeeRules__InternetServiceId=<catalog-internet-service-guid>
+```
+
+The initial fee-value keys under `FeesAndCommissions:InitialFeeRules` are `ElectricityFixedFee`, `WaterFixedFee`, `MobileTopUpPercentage`, `MobileTopUpMinimumFee`, `InternetTierBoundary`, `InternetFeeThroughBoundary`, and `InternetFeeAboveBoundary`. Their defaults are those in the fee-rule table above. No service IDs or secrets are committed in this example.
+
 ## Agent commission
 
-`ProcessAgentCommissionAsync(paymentId)` reads the persisted payment and proceeds only when it is `Completed` and has a persisted agent association. The commission is 40% of the payment's stored fee, rounded to cents; it is not recalculated from the current fee rule. The operation requires a trusted authenticated Admin or System actor and an existing agent wallet in EGP.
+`ProcessAgentCommissionAsync(paymentId)` reads the persisted payment and proceeds only when it is `Completed` and has a persisted agent association. The commission is calculated from the configured percentage (40% by default) of the payment's stored fee, rounded to cents; it is not recalculated from the current fee rule. The operation requires a trusted authenticated Admin or System actor and an existing agent wallet in EGP.
 
 For a positive commission, the service adds a `COMMISSION` ledger credit to the agent wallet, linked to the payment, updates `Payment.CommissionAmount`, and records an audit event atomically. A zero-fee payment records the idempotency marker and audit event without adding a monetary ledger entry. Non-agent or non-completed payments return no commission result. A repeated operation returns the persisted result without crediting again.
 
@@ -76,7 +109,7 @@ The `AGENT_COMMISSIONS` row is keyed by `PaymentId`, providing a database-enforc
 
 The shared AccountsAndWallet ledger type and balance aggregation recognize `COMMISSION` as a positive available-balance movement; commission entries also appear in wallet transaction history.
 
-The service uses the shared AccountsAndWallet repository transaction, SQL Server serializable transaction, and wallet row lock (`UPDLOCK, ROWLOCK`). Database uniqueness and transaction retry handling protect against simultaneous processing across independent DbContexts/application instances. The final independent SQL Server test execution passed; shared GitHub CI does not currently configure `PAYLINK_TEST_SQLSERVER`, so those database guarantees are not verified in every CI run.
+The service uses the shared AccountsAndWallet repository transaction, SQL Server serializable transaction, and wallet row lock (`UPDLOCK, ROWLOCK`). Database uniqueness and transaction retry handling protect against simultaneous processing across independent DbContexts/application instances. Prior SQL Server evidence is historical and does not cover the newly added Person 1 SQL integration tests; shared GitHub CI also does not currently configure `PAYLINK_TEST_SQLSERVER`.
 
 ## Requirements mapping
 
@@ -84,7 +117,7 @@ The mapping refers to [the project requirements](./requirements.md).
 
 | Requirement | Module behavior |
 |---|---|
-| US-38 / FR-17 | Credits 40% of the actual fee to an agent wallet through a ledger entry after a persisted agent payment is completed. |
+| US-38 / FR-17 | Credits the configured percentage of the actual fee (40% default) to an agent wallet through a ledger entry after a persisted agent payment is completed. |
 | US-40 / FR-16 | Calculates fixed, percentage, tiered, and applicable promotional fees from persisted rules. |
 | US-41 / FR-24 | Allows authorized fee-rule changes without redeployment; subsequent calculations use the new persisted values. |
 | US-11 / FR-25 | Audits fee-rule changes with actor, timestamp, reason, and before/after details. Commission movements are audited with the associated financial operation. |
@@ -94,7 +127,7 @@ The mapping refers to [the project requirements](./requirements.md).
 
 Focused service tests use isolated EF InMemory data and a deterministic `TimeProvider`; they cover fee rules, promotion dates, configuration, authorization, auditing, and commission outcomes. SQL Server integration tests use the shared isolated-database fixture and require `PAYLINK_TEST_SQLSERVER`, a connection string permitted to create and drop uniquely named test databases. They do not target the development database. The migration regression tests create isolated databases at the immediately preceding migration, seed historical rows there, and then apply the FeesAndCommissions migration. This verifies failure cases without editing earlier migrations or touching a development database.
 
-The additive migration [`20261209182933_AddFeesAndCommissionsConstraints`](../src/PayLink.Api/Migrations/20261209182933_AddFeesAndCommissionsConstraints.cs) creates `AGENT_COMMISSIONS`, makes `FEE_RULES.ServiceId` unique, and adds a filtered unique index for non-null commission ledger IDs. Before applying the schema changes, it checks for duplicate fee rules or commission ledger entries and validates existing commission amounts, completed payment state, associated agent wallet, and the 40% fee calculation. Consistent existing commission ledger records are backfilled into the marker table. It does not add default fee rules or overwrite administrator configuration.
+The additive migration [`20261209182933_AddFeesAndCommissionsConstraints`](../src/PayLink.Api/Migrations/20261209182933_AddFeesAndCommissionsConstraints.cs) creates `AGENT_COMMISSIONS`, makes `FEE_RULES.ServiceId` unique, and adds a filtered unique index for non-null commission ledger IDs. Before applying the schema changes, it checks for duplicate fee rules or commission ledger entries and validates historical commission amounts, completed payment state, associated agent wallet, and the legacy 40% baseline calculation for existing records. This migration-time check does not override the runtime configurable percentage for new commissions. Consistent existing commission ledger records are backfilled into the marker table. It does not add default fee rules or overwrite administrator configuration.
 
 The migration previously selected unqualified `[Id]` from a join of `PAYMENTS` and `LEDGER_ENTRIES`, both of which have that column. It now selects `[p].[Id]`; the other joined migration queries qualify their columns. This correction preserves validation and backfill behavior.
 
@@ -102,7 +135,7 @@ The migration preflight now also rejects every `COMMISSION` ledger row without a
 
 Regression tests cover an unassociated commission ledger row, each of the three negative amount sources, successful backfill of valid historical agent commission data, and successful migration of a zero-fee agent payment. Failure cases assert that the migration remains unapplied and the seeded financial values remain unchanged. Successful cases assert that the migration applies and the marker backfill is correct (or absent for a zero-fee payment with no commission ledger movement).
 
-The final independent Task 4 verification reported **116 total, 116 passed, 0 failed, and 0 skipped**, including all SQL Server integration tests. The solution build succeeded. The run also included [`HardCase4SqlServerIntegrationTests.cs`](../tests/PayLink.Tests/HardCase4SqlServerIntegrationTests.cs), whose test-only pipeline invokes the real wallet service/repository to validate concurrent reservations; it does not establish full production payment orchestration or persisted rejected-payment state. The API image rebuild, healthy SQL Server container, and successful API container startup were verified during the earlier 95-test verification.
+The earlier independent Task 4 verification reported by the project owner was **116 total, 116 passed, 0 failed, and 0 skipped**, including SQL Server tests. The solution build succeeded. The run also included [`HardCase4SqlServerIntegrationTests.cs`](../tests/PayLink.Tests/HardCase4SqlServerIntegrationTests.cs), whose test-only pipeline invokes the real wallet service/repository to validate concurrent reservations; it does not establish full production payment orchestration or persisted rejected-payment state. The API image rebuild, healthy SQL Server container, and successful API container startup were verified during the earlier 95-test verification. These are historical results, not results from the current final verification.
 
 ## Coverage
 
@@ -132,4 +165,24 @@ These earlier scope measurements are not presented as final Task 4 coverage beca
 - The commission operation is an internal service boundary for Payment Processing after it has persisted a completed payment and agent association; Payment Processing remains responsible for payment state transitions.
 - Payment Processing should use `CalculateFeeQuoteAsync` for a non-authoritative quote, call `CalculateFeeAsync` for the payment-time fee, persist the fee and total with the payment, and call `ProcessAgentCommissionAsync` only after a persisted agent payment is completed. The current `Payment` entity has no `FeeRuleId` or `PromotionId` fields; preserving those provenance identifiers requires an agreed existing storage location or a separate schema change, which this module does not introduce.
 - Only EGP is supported by the current requirements and implementation.
-- SQL Server integration tests, including the migration regression cases, require `PAYLINK_TEST_SQLSERVER`. The final independent local run passed all SQL Server integration tests, but shared GitHub CI does not currently configure this connection, so their execution in CI is not guaranteed.
+- SQL Server integration tests, including the migration regression cases, require `PAYLINK_TEST_SQLSERVER`. They were skipped in the assistant-run environment, but the project owner subsequently reported that both suites ran with SQL Server configured and all seven new Person 1 SQL cases passed. Shared GitHub CI does not configure this connection, so SQL tests may still be skipped there.
+
+## Assistant-run verification without SQL Server (11-12-2026)
+
+- `dotnet build PayLink.sln`: succeeded with 0 warnings and 0 errors.
+- `dotnet test PayLink.sln --collect:"XPlat Code Coverage"`: 102 passed, 12 skipped, 0 failed.
+- `dotnet test tests/PayLink.Person1.Api.Tests/PayLink.Person1.Api.Tests.csproj`: 42 passed, 7 skipped, 0 failed.
+- Across the two separate test commands: 144 passed, 19 skipped, 0 failed. All 7 SQL Server integration cases in the dedicated Person 1 project were skipped because `PAYLINK_TEST_SQLSERVER` was unavailable. Do not interpret these as SQL persistence or concurrency passes.
+- The solution Cobertura report measured FeesAndCommissions Domain coverage at **80.58% (112/139 lines)**. This is not a combined solution-plus-dedicated-project result; the dedicated test project is not in the solution. EF InMemory tests do not establish SQL Server concurrency correctness.
+
+## Latest owner-verified SQL Server run (11-12-2026)
+
+The project owner independently ran both test suites with SQL Server configured and reported successful builds:
+
+| Suite | Passed | Failed | Skipped |
+|---|---:|---:|---:|
+| `PayLink.sln` | 116 | 0 | 0 |
+| `PayLink.Person1.Api.Tests` | 49 | 0 | 0 |
+| Combined | 165 | 0 | 0 |
+
+All seven newly added Person 1 SQL Server integration tests passed in that run. The latest solution Cobertura report, [`coverage.cobertura.xml`](../tests/PayLink.Tests/TestResults/0d72a780-eac4-458d-b62a-cc0f56f7666d/coverage.cobertura.xml), reports FeesAndCommissions Domain line coverage of **80.58% (112/139 lines)**. This is solution-report coverage, not a combined solution-plus-dedicated-project measurement. It does not establish project-wide coverage.

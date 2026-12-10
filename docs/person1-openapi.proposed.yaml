@@ -1,440 +1,724 @@
 openapi: 3.0.3
 info:
-  title: PayLink Person 1 API (Proposed)
-  version: 0.1.0
+  title: PayLink Person 1 API mappings
+  version: 1.0.0
   description: >-
-    Proposed Accounts and Wallet and Fees and Commissions HTTP contract only.
-    None of these paths is currently registered by the application. This file
-    is not the generated OpenAPI document for the running API. Authentication
-    and authorization integration is pending; no authentication scheme is
-    implemented or implied here. Do not expose these operations until the
-    required identity, role, ownership, and error-mapping controls are integrated.
-x-contract-status: Proposed; no assigned-module HTTP routes are implemented.
-x-authentication-status: Pending team integration; no security scheme is currently configured.
+    Contract for the 19 Accounts and Wallet and Fees and Commissions endpoint
+    mappings implemented in module presentation code. These mappings are not
+    registered by the production Program.cs. A production authentication
+    provider, middleware, and endpoint registration remain required. No
+    production authentication scheme is specified by this document. UUIDs in
+    examples are shape-only placeholders, not actual persisted customer,
+    biller, service, fee-rule, or promotion identifiers.
+x-contract-status: Implemented module mappings; not registered in production.
+x-authentication-status: >-
+  Protected mappings require an authenticated principal and use the listed
+  role/ownership policies. Production authentication is not configured.
+x-openapi-comparison: >-
+  Operation paths, methods, operation IDs, and declared response statuses are
+  checked against the generated OpenAPI document from the isolated Testing
+  host. That host is not the production application.
 tags:
   - name: Accounts
   - name: Wallet
-  - name: Fees
-  - name: Refunds
+  - name: Payment limits
+  - name: Fees and commissions
+  - name: Promotions
 
 paths:
-  "/api/accounts/customers":
+  /api/accounts/customers:
     post:
       tags: [Accounts]
-      operationId: registerCustomer
-      x-implementation-status: proposed
-      description: >-
-        Proposed customer signup route. The existing service accepts this
-        request, hashes the password, and atomically creates a Basic customer,
-        account, and wallet. Signup authentication and abuse controls require
-        team agreement; this operation must not return a password or hash.
+      operationId: RegisterCustomer
+      x-production-registered: false
+      x-authentication-required: false
+      summary: Register a customer and create a wallet
+      description: Creates a Basic customer, account, and wallet. The password is hashed and never returned. Production rate limiting and authentication-provider integration remain external requirements.
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/RegisterCustomerRequest"
+              $ref: '#/components/schemas/RegisterCustomerApiRequest'
             example:
               name: Example Customer
-              password: not-a-real-password
+              password: example-only-password
               currency: EGP
-              registrationOperationId: "00000000-0000-0000-0000-000000000001"
+              registrationOperationId: 00000000-0000-0000-0000-000000000001
       responses:
-        "201":
+        '201':
           description: Customer, account, and wallet created.
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/CustomerRegistrationDto"
-              example:
-                customerId: "00000000-0000-0000-0000-000000000010"
-                accountId: "00000000-0000-0000-0000-000000000011"
-                walletId: "00000000-0000-0000-0000-000000000012"
-                verificationLevel: Basic
-        "400":
-          $ref: "#/components/responses/BadRequest"
-        "409":
-          $ref: "#/components/responses/Conflict"
-        "500":
-          $ref: "#/components/responses/ServerError"
+                $ref: '#/components/schemas/CustomerRegistrationApiResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/ServerError'
 
-  "/api/accounts/customers/{customerId}":
+  /api/accounts/customers/{customerId}:
     get:
       tags: [Accounts]
-      operationId: getCustomer
-      x-implementation-status: proposed
-      description: >-
-        Proposed authenticated customer read. Require the caller to be the
-        customer or an authorized privileged user. Authentication is not
-        configured in the current application.
+      operationId: GetCustomer
+      x-production-registered: false
+      x-authentication-required: true
+      x-required-role: Authenticated customer owner or persisted Admin, Support, or SupportEmployee
+      summary: Get customer account information
+      description: Returns account information after authenticated actor and ownership/privileged-role checks.
       parameters:
-        - $ref: "#/components/parameters/CustomerId"
+        - $ref: '#/components/parameters/CustomerId'
       responses:
-        "200":
-          description: Customer account information.
+        '200':
+          description: Customer information.
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/CustomerInformationDto"
-              example:
-                customerId: "00000000-0000-0000-0000-000000000010"
-                name: Example Customer
-                verificationLevel: Basic
-                isBlocked: false
-                registeredAt: "2026-12-10T12:00:00Z"
-        "400":
-          $ref: "#/components/responses/BadRequest"
-        "401":
-          $ref: "#/components/responses/Unauthorized"
-        "403":
-          $ref: "#/components/responses/Forbidden"
-        "404":
-          $ref: "#/components/responses/NotFound"
+                $ref: '#/components/schemas/CustomerInformationApiResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/ServerError'
 
-  "/api/accounts/customers/{customerId}/wallet":
+  /api/accounts/customers/{customerId}/wallet:
     get:
       tags: [Wallet]
-      operationId: getWalletBalance
-      x-implementation-status: proposed
-      description: >-
-        Proposed authenticated, owner-scoped balance read. Available and held
-        values are derived from persisted ledger entries.
+      operationId: GetWalletBalance
+      x-production-registered: false
+      x-authentication-required: true
+      x-required-role: Authenticated customer owner or persisted privileged account reader
+      summary: Get a customer's wallet balance
+      description: Available and held amounts are calculated from persisted ledger entries.
       parameters:
-        - $ref: "#/components/parameters/CustomerId"
+        - $ref: '#/components/parameters/CustomerId'
       responses:
-        "200":
-          description: Ledger-derived wallet balance.
+        '200':
+          description: Ledger-derived balance.
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/WalletBalanceDto"
-              example:
-                walletId: "00000000-0000-0000-0000-000000000012"
-                availableBalance: 20.00
-                heldBalance: 80.00
-                currency: EGP
-        "400":
-          $ref: "#/components/responses/BadRequest"
-        "401":
-          $ref: "#/components/responses/Unauthorized"
-        "403":
-          $ref: "#/components/responses/Forbidden"
-        "404":
-          $ref: "#/components/responses/NotFound"
+                $ref: '#/components/schemas/WalletBalanceApiResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/ServerError'
 
-  "/api/accounts/customers/{customerId}/wallet/transactions":
+  /api/accounts/customers/{customerId}/wallet/transactions:
     get:
       tags: [Wallet]
-      operationId: getWalletTransactionHistory
-      x-implementation-status: proposed
-      description: >-
-        Proposed authenticated, owner-scoped wallet history. The current service
-        returns the complete history and has no pagination parameters.
+      operationId: GetWalletTransactionHistory
+      x-production-registered: false
+      x-authentication-required: true
+      x-required-role: Authenticated customer owner or persisted privileged account reader
+      summary: Get wallet transaction history
+      description: Returns the customer's ledger movements; the current service does not define pagination.
       parameters:
-        - $ref: "#/components/parameters/CustomerId"
+        - $ref: '#/components/parameters/CustomerId'
       responses:
-        "200":
-          description: Wallet ledger movements ordered newest first.
+        '200':
+          description: Wallet ledger movements.
           content:
             application/json:
               schema:
                 type: array
                 items:
-                  $ref: "#/components/schemas/WalletTransactionDto"
-        "400":
-          $ref: "#/components/responses/BadRequest"
-        "401":
-          $ref: "#/components/responses/Unauthorized"
-        "403":
-          $ref: "#/components/responses/Forbidden"
-        "404":
-          $ref: "#/components/responses/NotFound"
+                  $ref: '#/components/schemas/WalletTransactionApiResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/ServerError'
 
-  "/api/accounts/customers/{customerId}/verification":
+  /api/accounts/customers/{customerId}/verification:
     put:
       tags: [Accounts]
-      operationId: upgradeCustomerVerification
-      x-implementation-status: proposed
-      description: >-
-        Proposed privileged operation. Require Admin, Support, or
-        SupportEmployee authorization. Derive actorUserId from trusted claims;
-        do not accept it from the request body. The service upgrades the
-        customer to Verified and records an audit event.
+      operationId: UpgradeCustomerVerification
+      x-production-registered: false
+      x-authentication-required: true
+      x-required-role: Admin, Support, or SupportEmployee, with persisted-role validation
+      summary: Upgrade customer verification
+      description: Upgrades the customer to Verified; the actor identity is obtained from authenticated claims and audited.
       parameters:
-        - $ref: "#/components/parameters/CustomerId"
+        - $ref: '#/components/parameters/CustomerId'
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/ReasonRequest"
+              $ref: '#/components/schemas/ReasonApiRequest'
             example:
               reason: Identity verification approved
       responses:
-        "200":
-          description: Customer verification is Verified.
+        '200':
+          description: Updated customer information.
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/CustomerInformationDto"
-        "400":
-          $ref: "#/components/responses/BadRequest"
-        "401":
-          $ref: "#/components/responses/Unauthorized"
-        "403":
-          $ref: "#/components/responses/Forbidden"
-        "404":
-          $ref: "#/components/responses/NotFound"
-        "409":
-          $ref: "#/components/responses/Conflict"
+                $ref: '#/components/schemas/CustomerInformationApiResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/ServerError'
 
-  "/api/accounts/customers/{customerId}/block":
+  /api/accounts/customers/{customerId}/block:
     post:
       tags: [Accounts]
-      operationId: blockCustomerAccount
-      x-implementation-status: proposed
-      description: >-
-        Proposed privileged operation. Require Admin, Support, or
-        SupportEmployee authorization. The reason is mandatory and an optional
-        expiry must be in the future. Derive actorUserId from trusted claims.
+      operationId: BlockCustomerAccount
+      x-production-registered: false
+      x-authentication-required: true
+      x-required-role: Admin, Support, or SupportEmployee, with persisted-role validation
+      summary: Block a customer account
+      description: Applies a reasoned account block with an optional expiry.
       parameters:
-        - $ref: "#/components/parameters/CustomerId"
+        - $ref: '#/components/parameters/CustomerId'
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/BlockAccountRequest"
+              $ref: '#/components/schemas/BlockAccountApiRequest'
             example:
               reason: Account review
-              expiresAt: "2026-12-11T12:00:00Z"
+              expiresAt: '2026-12-12T12:00:00Z'
       responses:
-        "200":
-          description: Account block status.
+        '200':
+          description: Updated account status.
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/AccountStatusDto"
-        "400":
-          $ref: "#/components/responses/BadRequest"
-        "401":
-          $ref: "#/components/responses/Unauthorized"
-        "403":
-          $ref: "#/components/responses/Forbidden"
-        "404":
-          $ref: "#/components/responses/NotFound"
-        "409":
-          $ref: "#/components/responses/Conflict"
+                $ref: '#/components/schemas/AccountStatusApiResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/ServerError'
 
-  "/api/accounts/customers/{customerId}/unblock":
+  /api/accounts/customers/{customerId}/unblock:
     post:
       tags: [Accounts]
-      operationId: unblockCustomerAccount
-      x-implementation-status: proposed
-      description: >-
-        Proposed privileged operation. Require Admin, Support, or
-        SupportEmployee authorization and a reason. Derive actorUserId from
-        trusted claims; the service rejects an account that is not blocked.
+      operationId: UnblockCustomerAccount
+      x-production-registered: false
+      x-authentication-required: true
+      x-required-role: Admin, Support, or SupportEmployee, with persisted-role validation
+      summary: Unblock a customer account
+      description: Reactivates a blocked account and audits the actor and reason.
       parameters:
-        - $ref: "#/components/parameters/CustomerId"
+        - $ref: '#/components/parameters/CustomerId'
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/ReasonRequest"
+              $ref: '#/components/schemas/ReasonApiRequest'
             example:
               reason: Review completed
       responses:
-        "200":
-          description: Account block status.
+        '200':
+          description: Updated account status.
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/AccountStatusDto"
-        "400":
-          $ref: "#/components/responses/BadRequest"
-        "401":
-          $ref: "#/components/responses/Unauthorized"
-        "403":
-          $ref: "#/components/responses/Forbidden"
-        "404":
-          $ref: "#/components/responses/NotFound"
-        "409":
-          $ref: "#/components/responses/Conflict"
+                $ref: '#/components/schemas/AccountStatusApiResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/ServerError'
 
-  "/api/accounts/customers/{customerId}/refund-requests":
+  /api/accounts/customers/{customerId}/refund-requests:
     post:
-      tags: [Refunds]
-      operationId: requestRefund
-      x-implementation-status: proposed
-      description: >-
-        Proposed authenticated customer operation. Require the caller to own
-        the customer and completed payment. This creates a pending full-refund
-        request; it does not credit the wallet.
+      tags: [Accounts, Wallet]
+      operationId: RequestRefund
+      x-production-registered: false
+      x-authentication-required: true
+      x-required-role: Customer, with payment ownership and completed-state validation
+      summary: Request a refund
+      description: Creates a pending full-payment refund request. No money is credited until an authorized approval.
       parameters:
-        - $ref: "#/components/parameters/CustomerId"
+        - $ref: '#/components/parameters/CustomerId'
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/RefundRequestBody"
+              $ref: '#/components/schemas/RefundRequestApiRequest'
             example:
-              paymentId: "00000000-0000-0000-0000-000000000020"
+              paymentId: 00000000-0000-0000-0000-000000000021
               reason: Duplicate bill payment
       responses:
-        "201":
-          description: Pending refund request created.
+        '202':
+          description: Refund request accepted for review.
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/RefundRequestDto"
-        "400":
-          $ref: "#/components/responses/BadRequest"
-        "401":
-          $ref: "#/components/responses/Unauthorized"
-        "403":
-          $ref: "#/components/responses/Forbidden"
-        "404":
-          $ref: "#/components/responses/NotFound"
-        "409":
-          $ref: "#/components/responses/Conflict"
+                $ref: '#/components/schemas/RefundApiResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/ServerError'
 
-  "/api/admin/refund-requests/{refundRequestId}/approval":
+  /api/accounts/admin/refund-requests/{refundRequestId}/approval:
     post:
-      tags: [Refunds]
-      operationId: approveRefund
-      x-implementation-status: proposed
-      description: >-
-        Proposed privileged operation. Require Admin, Support, or
-        SupportEmployee authorization and a pending refund for a completed
-        payment. Derive approverUserId from trusted claims. Approval creates
-        the refund ledger movement and audit record atomically.
+      tags: [Accounts, Wallet]
+      operationId: ApproveRefund
+      x-production-registered: false
+      x-authentication-required: true
+      x-required-role: Admin, Support, or SupportEmployee, with persisted-role validation
+      summary: Approve a refund request
+      description: Approves an eligible pending request for a completed payment and credits the wallet atomically.
       parameters:
-        - name: refundRequestId
-          in: path
-          required: true
-          schema:
-            type: string
-            format: uuid
+        - $ref: '#/components/parameters/RefundRequestId'
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/ReasonRequest"
+              $ref: '#/components/schemas/ApproveRefundApiRequest'
             example:
-              reason: Approved after payment review
+              reason: Refund approved after review
       responses:
-        "200":
-          description: Refund request approved.
+        '200':
+          description: Approved refund.
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/RefundRequestDto"
-        "400":
-          $ref: "#/components/responses/BadRequest"
-        "401":
-          $ref: "#/components/responses/Unauthorized"
-        "403":
-          $ref: "#/components/responses/Forbidden"
-        "404":
-          $ref: "#/components/responses/NotFound"
-        "409":
-          $ref: "#/components/responses/Conflict"
+                $ref: '#/components/schemas/RefundApiResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/ServerError'
 
-  "/api/fees/quotes":
+  /api/accounts/customers/{customerId}/simulated-card-top-ups:
     post:
-      tags: [Fees]
-      operationId: calculateFeeQuote
-      x-implementation-status: proposed
+      tags: [Wallet]
+      operationId: SimulatedCardTopUp
+      x-production-registered: false
+      x-authentication-required: true
+      x-required-role: Customer, restricted to the authenticated customer's own wallet
+      x-available-environments: [Development, Testing]
+      summary: Simulate a card top-up
       description: >-
-        Proposed authenticated quote endpoint. A quote is read-only and is not
-        a payment authorization or a reservation of a fee rule. Require the
-        caller to be authorized for the requested service/payment context.
-        Promotion eligibility is evaluated by server-side UTC time.
+        Testing/Development simulation only. This mapping is not created in
+        Production and does not contact a card processor or perform a real
+        charge. Do not send card credentials; this request accepts no card data.
+      parameters:
+        - $ref: '#/components/parameters/CustomerId'
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/FeeCalculationRequest"
+              $ref: '#/components/schemas/SimulatedCardTopUpApiRequest'
             example:
-              serviceId: "00000000-0000-0000-0000-000000000030"
+              amount: 25.00
+              currency: EGP
+              reason: Local demonstration
+              operationId: 00000000-0000-0000-0000-000000000031
+      responses:
+        '200':
+          description: Simulated wallet top-up result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SimulatedCardTopUpApiResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/ServerError'
+
+  /api/accounts/customers/{customerId}/agent-cash-top-ups:
+    post:
+      tags: [Wallet]
+      operationId: AgentCashTopUp
+      x-production-registered: false
+      x-authentication-required: true
+      x-required-role: Agent, with persisted Agent profile and customer/wallet validation
+      summary: Record an agent cash top-up
+      description: Records an agent cash deposit to the customer's wallet; the actor ID is derived from claims.
+      parameters:
+        - $ref: '#/components/parameters/CustomerId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AgentCashTopUpApiRequest'
+            example:
+              amount: 25.00
+              currency: EGP
+              reason: Cash received at agent shop
+              operationId: 00000000-0000-0000-0000-000000000032
+      responses:
+        '200':
+          description: Ledger transaction for the top-up.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WalletTransactionApiResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/ServerError'
+
+  /api/fees/quotes:
+    post:
+      tags: [Fees and commissions]
+      operationId: CalculateFeeQuote
+      x-production-registered: false
+      x-authentication-required: true
+      x-required-role: Any authenticated actor with a valid user identifier
+      summary: Calculate a fee quote
+      description: Returns a read-only quote from persisted active service, fee-rule, and promotion data. This mapping does not perform payment authorization or reserve a fee.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FeeQuoteApiRequest'
+            example:
+              serviceId: 00000000-0000-0000-0000-000000000041
               paymentAmount: 100.00
       responses:
-        "200":
-          description: Fee quote based on the current persisted rule/promotion.
+        '200':
+          description: Fee quote.
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/FeeQuoteResult"
-              example:
-                serviceId: "00000000-0000-0000-0000-000000000030"
-                paymentAmount: 100.00
-                fee: 1.50
-                currency: EGP
-                feeRuleId: "00000000-0000-0000-0000-000000000031"
-                promotionId: null
-                quotedAtUtc: "2026-12-10T12:00:00Z"
-        "400":
-          $ref: "#/components/responses/BadRequest"
-        "401":
-          $ref: "#/components/responses/Unauthorized"
-        "403":
-          $ref: "#/components/responses/Forbidden"
-        "404":
-          $ref: "#/components/responses/NotFound"
-        "409":
-          $ref: "#/components/responses/Conflict"
+                $ref: '#/components/schemas/FeeQuoteApiResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/ServerError'
 
-  "/api/admin/fees/rules/{feeRuleId}":
+  /api/admin/fees/rules/{feeRuleId}:
     put:
-      tags: [Fees]
-      operationId: updateFeeRule
-      x-implementation-status: proposed
-      description: >-
-        Proposed Admin-only operation. Require both the trusted authenticated
-        Admin identity and matching persisted User.Role. Derive actorUserId from
-        claims; never allow a client-supplied actor identity. Rule updates must
-        be audited atomically.
+      tags: [Fees and commissions]
+      operationId: UpdateFeeRule
+      x-production-registered: false
+      x-authentication-required: true
+      x-required-role: Admin, with persisted user-role validation
+      summary: Update an existing fee rule
+      description: Updates persisted fee configuration, applies to later calculations, and records the actor and reason in the audit log.
       parameters:
-        - name: feeRuleId
-          in: path
-          required: true
-          schema:
-            type: string
-            format: uuid
+        - $ref: '#/components/parameters/FeeRuleId'
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/UpdateFeeRuleBody"
+              $ref: '#/components/schemas/UpdateFeeRuleApiRequest'
             example:
-              type: Percentage
-              value: 1.5
-              minimumFee: 1.00
-              tiers: "[]"
-              reason: Approved service fee update
+              type: Fixed
+              value: 3.25
+              minimumFee: 0
+              tiers: '[]'
+              reason: Approved fee schedule change
       responses:
-        "200":
-          description: Updated persisted fee-rule configuration.
+        '200':
+          description: Updated persisted fee rule.
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/FeeRuleDto"
-        "400":
-          $ref: "#/components/responses/BadRequest"
-        "401":
-          $ref: "#/components/responses/Unauthorized"
-        "403":
-          $ref: "#/components/responses/Forbidden"
-        "404":
-          $ref: "#/components/responses/NotFound"
-        "409":
-          $ref: "#/components/responses/Conflict"
+                $ref: '#/components/schemas/FeeRuleApiResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/ServerError'
+
+  /api/accounts/admin/payment-limits:
+    get:
+      tags: [Payment limits]
+      operationId: GetPaymentLimitRules
+      x-production-registered: false
+      x-authentication-required: true
+      x-required-role: Admin, with persisted user-role validation
+      summary: Get persisted payment limits
+      description: Returns the Basic and Verified payment limits from the existing LimitRule rows.
+      responses:
+        '200':
+          description: Limits for both verification levels.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/PaymentLimitRuleApiResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/ServerError'
+
+  /api/accounts/admin/payment-limits/{verificationLevel}:
+    put:
+      tags: [Payment limits]
+      operationId: UpdatePaymentLimitRule
+      x-production-registered: false
+      x-authentication-required: true
+      x-required-role: Admin, with persisted user-role validation
+      summary: Update payment limits
+      description: Updates a Basic or Verified LimitRule, validates monetary precision and consistency, and records an audit event.
+      parameters:
+        - name: verificationLevel
+          in: path
+          required: true
+          description: Verification level whose persisted limits are being updated.
+          schema:
+            type: string
+            enum: [Basic, Verified]
+          example: Basic
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdatePaymentLimitRuleApiRequest'
+            example:
+              minPayment: 5.00
+              maxPayment: 10000.00
+              dailyLimit: 7000.00
+              reason: Approved Basic daily limit change
+      responses:
+        '200':
+          description: Updated payment limits.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaymentLimitRuleApiResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/ServerError'
+
+  /api/admin/fees/promotions:
+    get:
+      tags: [Promotions]
+      operationId: GetPromotions
+      x-production-registered: false
+      x-authentication-required: true
+      x-required-role: Admin, with persisted user-role validation
+      summary: List promotion periods
+      description: Lists persisted promotions; an optional billerId filters to one existing biller.
+      parameters:
+        - name: billerId
+          in: query
+          required: false
+          description: Optional existing biller identifier.
+          schema:
+            type: string
+            format: uuid
+          example: 00000000-0000-0000-0000-000000000051
+      responses:
+        '200':
+          description: Promotion periods.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/PromotionApiResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/ServerError'
+    post:
+      tags: [Promotions]
+      operationId: CreatePromotion
+      x-production-registered: false
+      x-authentication-required: true
+      x-required-role: Admin, with persisted user-role validation
+      summary: Create a promotion period
+      description: Creates an inclusive zero-fee period for an existing biller, rejecting overlapping dates and writing an audit entry.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreatePromotionApiRequest'
+            example:
+              billerId: 00000000-0000-0000-0000-000000000051
+              startDate: '2026-08-15'
+              endDate: '2026-08-31'
+              reason: Approved seasonal campaign
+      responses:
+        '201':
+          description: Created promotion; Location points to the promotion detail route.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PromotionApiResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/ServerError'
+
+  /api/admin/fees/promotions/{promotionId}:
+    get:
+      tags: [Promotions]
+      operationId: GetPromotion
+      x-production-registered: false
+      x-authentication-required: true
+      x-required-role: Admin, with persisted user-role validation
+      summary: Get a promotion period
+      description: Returns one persisted promotion.
+      parameters:
+        - $ref: '#/components/parameters/PromotionId'
+      responses:
+        '200':
+          description: Promotion period.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PromotionApiResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/ServerError'
+    put:
+      tags: [Promotions]
+      operationId: UpdatePromotion
+      x-production-registered: false
+      x-authentication-required: true
+      x-required-role: Admin, with persisted user-role validation
+      summary: Update a promotion period
+      description: Changes inclusive dates, rejects overlaps, and audits the change. The biller association is immutable.
+      parameters:
+        - $ref: '#/components/parameters/PromotionId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdatePromotionApiRequest'
+            example:
+              startDate: '2026-08-15'
+              endDate: '2026-08-31'
+              reason: Approved campaign date change
+      responses:
+        '200':
+          description: Updated promotion period.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PromotionApiResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/ServerError'
 
 components:
   parameters:
@@ -442,50 +726,94 @@ components:
       name: customerId
       in: path
       required: true
+      description: Customer user identifier.
       schema:
         type: string
         format: uuid
-
+      example: 00000000-0000-0000-0000-000000000010
+    RefundRequestId:
+      name: refundRequestId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+      example: 00000000-0000-0000-0000-000000000022
+    FeeRuleId:
+      name: feeRuleId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+      example: 00000000-0000-0000-0000-000000000042
+    PromotionId:
+      name: promotionId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+      example: 00000000-0000-0000-0000-000000000052
   responses:
     BadRequest:
-      description: Invalid request or business validation failure.
+      description: Invalid request body or values.
       content:
-        application/json:
+        application/problem+json:
           schema:
-            $ref: "#/components/schemas/ApiError"
+            $ref: '#/components/schemas/ProblemDetails'
     Unauthorized:
-      description: Authentication is required but missing or invalid.
+      description: No valid authenticated actor was supplied.
       content:
-        application/json:
+        application/problem+json:
           schema:
-            $ref: "#/components/schemas/ApiError"
+            $ref: '#/components/schemas/ProblemDetails'
     Forbidden:
-      description: The authenticated actor lacks the required role or ownership.
+      description: The authenticated actor does not meet the authorization or persisted-role requirements.
       content:
-        application/json:
+        application/problem+json:
           schema:
-            $ref: "#/components/schemas/ApiError"
+            $ref: '#/components/schemas/ProblemDetails'
     NotFound:
-      description: The requested customer, wallet, payment, service, or rule was not found.
+      description: The requested persisted resource was not found.
       content:
-        application/json:
+        application/problem+json:
           schema:
-            $ref: "#/components/schemas/ApiError"
+            $ref: '#/components/schemas/ProblemDetails'
     Conflict:
-      description: A duplicate operation or incompatible current business state prevented the operation.
+      description: The operation conflicts with current state, limits, or idempotency.
       content:
-        application/json:
+        application/problem+json:
           schema:
-            $ref: "#/components/schemas/ApiError"
+            $ref: '#/components/schemas/ProblemDetails'
     ServerError:
-      description: Unexpected server failure.
+      description: Unexpected internal error; internal exception details are not returned.
       content:
-        application/json:
+        application/problem+json:
           schema:
-            $ref: "#/components/schemas/ApiError"
-
+            $ref: '#/components/schemas/ProblemDetails'
   schemas:
-    RegisterCustomerRequest:
+    ProblemDetails:
+      type: object
+      properties:
+        type:
+          type: string
+          format: uri
+          nullable: true
+        title:
+          type: string
+          nullable: true
+        status:
+          type: integer
+          format: int32
+          nullable: true
+        detail:
+          type: string
+          nullable: true
+        instance:
+          type: string
+          nullable: true
+    RegisterCustomerApiRequest:
       type: object
       required: [name, password, currency, registrationOperationId]
       properties:
@@ -495,17 +823,175 @@ components:
         password:
           type: string
           minLength: 8
+          format: password
           writeOnly: true
-          description: Signup credential; never return it or its stored hash.
         currency:
           type: string
           enum: [EGP]
         registrationOperationId:
           type: string
           format: uuid
-          description: Required non-empty idempotency identifier, not customer identity.
-
-    CustomerRegistrationDto:
+    ReasonApiRequest:
+      type: object
+      required: [reason]
+      properties:
+        reason:
+          type: string
+          minLength: 1
+    BlockAccountApiRequest:
+      type: object
+      required: [reason]
+      properties:
+        reason:
+          type: string
+          minLength: 1
+        expiresAt:
+          type: string
+          format: date-time
+          nullable: true
+    RefundRequestApiRequest:
+      type: object
+      required: [paymentId, reason]
+      properties:
+        paymentId:
+          type: string
+          format: uuid
+        reason:
+          type: string
+          minLength: 1
+    ApproveRefundApiRequest:
+      type: object
+      required: [reason]
+      properties:
+        reason:
+          type: string
+          minLength: 1
+    SimulatedCardTopUpApiRequest:
+      type: object
+      required: [amount, currency, reason, operationId]
+      properties:
+        amount:
+          type: number
+          format: double
+          minimum: 0
+          exclusiveMinimum: true
+          multipleOf: 0.01
+        currency:
+          type: string
+          enum: [EGP]
+        reason:
+          type: string
+          minLength: 1
+        operationId:
+          type: string
+          format: uuid
+    AgentCashTopUpApiRequest:
+      type: object
+      required: [amount, currency, reason, operationId]
+      properties:
+        amount:
+          type: number
+          format: double
+          minimum: 0
+          exclusiveMinimum: true
+          multipleOf: 0.01
+        currency:
+          type: string
+          enum: [EGP]
+        reason:
+          type: string
+          minLength: 1
+        operationId:
+          type: string
+          format: uuid
+    FeeQuoteApiRequest:
+      type: object
+      required: [serviceId, paymentAmount]
+      properties:
+        serviceId:
+          type: string
+          format: uuid
+        paymentAmount:
+          type: number
+          format: double
+          minimum: 0
+          exclusiveMinimum: true
+          multipleOf: 0.01
+    UpdateFeeRuleApiRequest:
+      type: object
+      required: [type, value, minimumFee, tiers, reason]
+      properties:
+        type:
+          type: string
+          enum: [Fixed, Percentage, Tiered]
+        value:
+          type: number
+          format: double
+          minimum: 0
+          multipleOf: 0.01
+        minimumFee:
+          type: number
+          format: double
+          minimum: 0
+          multipleOf: 0.01
+        tiers:
+          type: string
+          description: JSON tier array; use [] when tiers do not apply.
+        reason:
+          type: string
+          minLength: 1
+    UpdatePaymentLimitRuleApiRequest:
+      type: object
+      required: [minPayment, maxPayment, dailyLimit, reason]
+      properties:
+        minPayment:
+          type: number
+          format: double
+          minimum: 0
+          multipleOf: 0.01
+        maxPayment:
+          type: number
+          format: double
+          minimum: 0
+          multipleOf: 0.01
+        dailyLimit:
+          type: number
+          format: double
+          minimum: 0
+          multipleOf: 0.01
+        reason:
+          type: string
+          minLength: 1
+    CreatePromotionApiRequest:
+      type: object
+      required: [billerId, startDate, endDate, reason]
+      properties:
+        billerId:
+          type: string
+          format: uuid
+        startDate:
+          type: string
+          format: date
+        endDate:
+          type: string
+          format: date
+        reason:
+          type: string
+          minLength: 1
+    UpdatePromotionApiRequest:
+      type: object
+      required: [startDate, endDate, reason]
+      properties:
+        startDate:
+          type: string
+          format: date
+        endDate:
+          type: string
+          format: date
+        reason:
+          type: string
+          minLength: 1
+    CustomerRegistrationApiResponse:
       type: object
       required: [customerId, accountId, walletId, verificationLevel]
       properties:
@@ -521,8 +1007,7 @@ components:
         verificationLevel:
           type: string
           enum: [Basic, Verified]
-
-    CustomerInformationDto:
+    CustomerInformationApiResponse:
       type: object
       required: [customerId, name, verificationLevel, isBlocked, registeredAt]
       properties:
@@ -539,8 +1024,19 @@ components:
         registeredAt:
           type: string
           format: date-time
-
-    WalletBalanceDto:
+    AccountStatusApiResponse:
+      type: object
+      required: [accountId, customerId, isBlocked]
+      properties:
+        accountId:
+          type: string
+          format: uuid
+        customerId:
+          type: string
+          format: uuid
+        isBlocked:
+          type: boolean
+    WalletBalanceApiResponse:
       type: object
       required: [walletId, availableBalance, heldBalance, currency]
       properties:
@@ -549,19 +1045,16 @@ components:
           format: uuid
         availableBalance:
           type: number
-          multipleOf: 0.01
-          minimum: 0
+          format: double
         heldBalance:
           type: number
-          multipleOf: 0.01
-          minimum: 0
+          format: double
         currency:
           type: string
           enum: [EGP]
-
-    WalletTransactionDto:
+    WalletTransactionApiResponse:
       type: object
-      required: [id, walletId, type, amount, currency, reason, createdAt]
+      required: [id, walletId, type, amount, currency, reason, createdAt, paymentId, holdId, operationId]
       properties:
         id:
           type: string
@@ -571,14 +1064,11 @@ components:
           format: uuid
         type:
           type: string
-          enum: [Credit, Debit, Hold, Release, Capture, Refund, Commission]
         amount:
           type: number
-          multipleOf: 0.01
-          minimum: 0
+          format: double
         currency:
           type: string
-          enum: [EGP]
         reason:
           type: string
         createdAt:
@@ -596,54 +1086,9 @@ components:
           type: string
           format: uuid
           nullable: true
-
-    AccountStatusDto:
+    RefundApiResponse:
       type: object
-      required: [accountId, customerId, isBlocked]
-      properties:
-        accountId:
-          type: string
-          format: uuid
-        customerId:
-          type: string
-          format: uuid
-        isBlocked:
-          type: boolean
-
-    ReasonRequest:
-      type: object
-      required: [reason]
-      properties:
-        reason:
-          type: string
-          minLength: 1
-
-    BlockAccountRequest:
-      type: object
-      required: [reason]
-      properties:
-        reason:
-          type: string
-          minLength: 1
-        expiresAt:
-          type: string
-          format: date-time
-          nullable: true
-
-    RefundRequestBody:
-      type: object
-      required: [paymentId, reason]
-      properties:
-        paymentId:
-          type: string
-          format: uuid
-        reason:
-          type: string
-          minLength: 1
-
-    RefundRequestDto:
-      type: object
-      required: [refundRequestId, paymentId, amount, status, requestedBy, reason]
+      required: [refundRequestId, paymentId, amount, status, requestedBy, approvedBy, decidedAt, reason]
       properties:
         refundRequestId:
           type: string
@@ -653,11 +1098,10 @@ components:
           format: uuid
         amount:
           type: number
-          multipleOf: 0.01
-          minimum: 0
+          format: double
         status:
           type: string
-          enum: [Pending, Approved, Rejected]
+          enum: [Pending, Approved]
         requestedBy:
           type: string
           format: uuid
@@ -671,35 +1115,30 @@ components:
           nullable: true
         reason:
           type: string
-
-    FeeCalculationRequest:
+    SimulatedCardTopUpApiResponse:
       type: object
-      required: [serviceId, paymentAmount]
+      required: [transaction, isSimulated, notice]
+      properties:
+        transaction:
+          $ref: '#/components/schemas/WalletTransactionApiResponse'
+        isSimulated:
+          type: boolean
+          enum: [true]
+        notice:
+          type: string
+    FeeQuoteApiResponse:
+      type: object
+      required: [serviceId, paymentAmount, fee, currency, feeRuleId, promotionId, quotedAtUtc]
       properties:
         serviceId:
           type: string
           format: uuid
         paymentAmount:
           type: number
-          exclusiveMinimum: true
-          minimum: 0
-          multipleOf: 0.01
-          description: Must also be within the persisted active service limits.
-
-    FeeQuoteResult:
-      type: object
-      required: [serviceId, paymentAmount, fee, currency, feeRuleId, quotedAtUtc]
-      properties:
-        serviceId:
-          type: string
-          format: uuid
-        paymentAmount:
-          type: number
-          multipleOf: 0.01
+          format: double
         fee:
           type: number
-          multipleOf: 0.01
-          minimum: 0
+          format: double
         currency:
           type: string
           enum: [EGP]
@@ -713,35 +1152,7 @@ components:
         quotedAtUtc:
           type: string
           format: date-time
-
-    UpdateFeeRuleBody:
-      type: object
-      required: [type, value, minimumFee, tiers, reason]
-      properties:
-        type:
-          type: string
-          enum: [Fixed, Percentage, Tiered]
-        value:
-          type: number
-          multipleOf: 0.01
-          minimum: 0
-          description: Percentage is expressed in percentage points and cannot exceed 100.
-        minimumFee:
-          type: number
-          multipleOf: 0.01
-          minimum: 0
-        tiers:
-          type: string
-          description: >-
-            JSON-serialized tier list as represented by the current DTO.
-            Fixed/Percentage require an empty list. Tiered rules require
-            strictly increasing positive bounds and a final open-ended tier.
-          example: '[{"upTo":200,"fee":2},{"upTo":null,"fee":4}]'
-        reason:
-          type: string
-          minLength: 1
-
-    FeeRuleDto:
+    FeeRuleApiResponse:
       type: object
       required: [feeRuleId, serviceId, type, value, minimumFee, tiers]
       properties:
@@ -756,21 +1167,44 @@ components:
           enum: [Fixed, Percentage, Tiered]
         value:
           type: number
-          multipleOf: 0.01
-          minimum: 0
+          format: double
         minimumFee:
           type: number
-          multipleOf: 0.01
-          minimum: 0
+          format: double
         tiers:
           type: string
-
-    ApiError:
+    PaymentLimitRuleApiResponse:
       type: object
-      description: Proposed error shape; no assigned-module HTTP error mapping currently exists.
-      required: [code, message]
+      required: [id, verificationLevel, minPayment, maxPayment, dailyLimit]
       properties:
-        code:
+        id:
           type: string
-        message:
+          format: uuid
+        verificationLevel:
           type: string
+          enum: [Basic, Verified]
+        minPayment:
+          type: number
+          format: double
+        maxPayment:
+          type: number
+          format: double
+        dailyLimit:
+          type: number
+          format: double
+    PromotionApiResponse:
+      type: object
+      required: [promotionId, billerId, startDate, endDate]
+      properties:
+        promotionId:
+          type: string
+          format: uuid
+        billerId:
+          type: string
+          format: uuid
+        startDate:
+          type: string
+          format: date
+        endDate:
+          type: string
+          format: date

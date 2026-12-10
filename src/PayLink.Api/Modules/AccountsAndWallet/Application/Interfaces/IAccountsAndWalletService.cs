@@ -32,6 +32,14 @@ public interface IAccountsAndWalletService
         PaymentLimitCheckRequest request,
         CancellationToken cancellationToken = default);
 
+    Task<IReadOnlyList<PaymentLimitRuleDto>> GetPaymentLimitRulesAsync(
+        Guid actorUserId,
+        CancellationToken cancellationToken = default);
+
+    Task<PaymentLimitRuleDto> UpdatePaymentLimitRuleAsync(
+        UpdatePaymentLimitRuleRequest request,
+        CancellationToken cancellationToken = default);
+
     Task<IReadOnlyList<WalletTransactionDto>> GetTransactionHistoryAsync(
         Guid customerId,
         CancellationToken cancellationToken = default);

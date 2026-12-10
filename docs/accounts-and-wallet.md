@@ -6,6 +6,14 @@ The AccountsAndWallet module provides customer registration and account manageme
 
 The current requirements specify EGP for wallet examples and limits and do not define additional supported currencies. The module therefore accepts EGP and rejects other currency codes. Card top-ups are simulated; no card processor is integrated.
 
+## Person 1 final implementation status
+
+The module contains 13 minimal-API mappings in its Presentation folder. Production [`Program.cs`](../src/PayLink.Api/Program.cs) does not call `MapAccountsAndWalletEndpoints`, so these are implemented module mappings, not routes currently available from the production application. Production authentication and authorization middleware are also not configured.
+
+Administrators can retrieve both persisted verification-level limit rules and update one level independently. Updates validate nonnegative EGP values to two decimal places, `MinPayment <= MaxPayment`, and `DailyLimit >= MinPayment`; the service checks the trusted actor against the persisted Admin role and writes an audit entry in the same transaction. The existing defaults remain 5 EGP minimum, 10,000 EGP maximum, 5,000 EGP Basic daily, and 30,000 EGP Verified daily. Subsequent `ValidatePaymentAsync` calls read the changed database values.
+
+The simulated-card route is mapped only in Development and Testing. It accepts no card credentials and must not be used as evidence of real card processing. Agent cash top-ups require an authenticated Agent identity and a persisted Agent profile.
+
 ## Folder structure
 
 ```text
@@ -21,11 +29,14 @@ src/PayLink.Api/Modules/AccountsAndWallet/
 │       └── AccountsAndWalletService.cs
 ├── Domain/
 │   └── AccountsAndWalletTypes.cs
-└── Infrastructure/
-    ├── Persistence/
-    │   └── EfAccountsAndWalletRepository.cs
-    └── Security/
-        └── HttpAccountsAndWalletActorContext.cs
+├── Infrastructure/
+│   ├── Persistence/
+│   │   └── EfAccountsAndWalletRepository.cs
+│   └── Security/
+│       └── HttpAccountsAndWalletActorContext.cs
+└── Presentation/
+    ├── AccountsAndWalletApiDtos.cs
+    └── AccountsAndWalletEndpoints.cs
 ```
 
 ## Architecture and responsibilities
@@ -102,9 +113,9 @@ The existing [migration](../src/PayLink.Api/Migrations/20261208213040_AccountsAn
 
 ## HTTP authorization boundary
 
-The service validates an authenticated actor context, but the application currently has no configured authentication scheme or authorization middleware for this module. [`Program.cs`](../src/PayLink.Api/Program.cs) does not map AccountsAndWallet financial or administrative routes; only the existing health endpoint is mapped. Do not expose module operations as HTTP endpoints until the project’s authentication and authorization integration is established. The actor context alone is not proof of authorization when no trusted authentication provider is configured.
+The module Presentation mappings apply endpoint authorization metadata and derive actor identity from authenticated claims; privileged service operations also validate the persisted user role. However, the application currently has no configured production authentication scheme or authorization middleware, and [`Program.cs`](../src/PayLink.Api/Program.cs) does not map `MapAccountsAndWalletEndpoints`. Therefore, none of these mappings is available through the production host. Do not register them until the team integrates a trusted identity provider and middleware. The isolated test host uses test-only authentication and does not establish production authentication.
 
-Task 5’s service-to-HTTP mapping, proposed routes, and pending security decisions are documented in [`person1-api.md`](./person1-api.md); the machine-readable proposal is [`person1-openapi.proposed.yaml`](./person1-openapi.proposed.yaml). The Strategy Pattern explanation and source-history review are in [`person1-strategy-pattern.md`](./person1-strategy-pattern.md).
+The implemented service-to-HTTP mappings, permissions, production registration contract, and remaining team dependencies are documented in [`person1-api.md`](./person1-api.md). The machine-readable OpenAPI contract is [`person1-openapi.proposed.yaml`](./person1-openapi.proposed.yaml); its operation metadata is compared to the isolated Testing-host OpenAPI output, not to a production document. The Strategy Pattern explanation and source-history review are in [`person1-strategy-pattern.md`](./person1-strategy-pattern.md).
 
 ## Testing and coverage
 
@@ -112,9 +123,10 @@ Run the suite and collect Cobertura coverage with:
 
 ```powershell
 dotnet test PayLink.sln --collect:"XPlat Code Coverage"
+dotnet test tests/PayLink.Person1.Api.Tests/PayLink.Person1.Api.Tests.csproj
 ```
 
-Service tests in [`AccountsAndWalletServiceTests.cs`](../tests/PayLink.Tests/AccountsAndWalletServiceTests.cs) use isolated in-memory data. SQL Server integration tests use the shared isolated database fixture, separate `PayLinkDbContext` instances for concurrent operations, and a connection supplied through `PAYLINK_TEST_SQLSERVER`. They create and clean up uniquely named test databases, not `PayLinkDB`. If the variable is absent, the SQL integration tests are skipped.
+Service tests in [`AccountsAndWalletServiceTests.cs`](../tests/PayLink.Tests/AccountsAndWalletServiceTests.cs) use isolated in-memory data. Existing shared SQL Server tests use their shared isolated database fixture. The separate Person 1 project adds seven SQL tests for initial fee provisioning, payment limits, promotions, and commission idempotency; its fixture applies the actual migrations to a uniquely named database and cleans up only that database. Both suites use `PAYLINK_TEST_SQLSERVER` without printing its value and skip SQL cases if it is absent. Neither fixture targets or deletes `PayLinkDB`. EF InMemory tests do not establish SQL Server transaction/concurrency correctness.
 
 ### Task 4 requirement-to-test coverage
 
@@ -129,7 +141,7 @@ Service tests in [`AccountsAndWalletServiceTests.cs`](../tests/PayLink.Tests/Acc
 | 7. Preventing negative balances | Insufficient-funds rejection and concurrent wallet holds verify the balance remains nonnegative in [`AccountsAndWalletServiceTests.cs`](../tests/PayLink.Tests/AccountsAndWalletServiceTests.cs) and [`AccountsAndWalletSqlServerIntegrationTests.cs`](../tests/PayLink.Tests/AccountsAndWalletSqlServerIntegrationTests.cs). Hard Case 4 adds the payment-request composition case below. |
 | 8. Fee calculations | Fixed, percentage/minimum, rounding, tier boundaries, invalid amounts/configurations and persisted rule updates are covered in [`FeesAndCommissionsServiceTests.cs`](../tests/PayLink.Tests/FeesAndCommissionsServiceTests.cs). |
 | 9. Promotions | Applicable, expired/future, other-biller, inclusive-boundary and ambiguous-promotion cases are covered in [`FeesAndCommissionsServiceTests.cs`](../tests/PayLink.Tests/FeesAndCommissionsServiceTests.cs). |
-| 10. Agent commissions | Eligibility, 40% calculation, persisted amount, correct wallet/ledger/audit, zero fees, duplicate processing and original-fee use are covered in [`FeesAndCommissionsServiceTests.cs`](../tests/PayLink.Tests/FeesAndCommissionsServiceTests.cs); SQL independent-context concurrency is covered in [`FeesAndCommissionsSqlServerIntegrationTests.cs`](../tests/PayLink.Tests/FeesAndCommissionsSqlServerIntegrationTests.cs). |
+| 10. Agent commissions | Eligibility, configurable percentage (40% default), persisted amount, correct wallet/ledger/audit, zero fees, duplicate processing and original-fee use are covered in [`FeesAndCommissionsServiceTests.cs`](../tests/PayLink.Tests/FeesAndCommissionsServiceTests.cs); SQL independent-context concurrency is covered in [`FeesAndCommissionsSqlServerIntegrationTests.cs`](../tests/PayLink.Tests/FeesAndCommissionsSqlServerIntegrationTests.cs). |
 | 11. Hard Case 4 | `Two_distinct_concurrent_payments_cannot_reserve_more_than_the_wallet_balance` in [`HardCase4SqlServerIntegrationTests.cs`](../tests/PayLink.Tests/HardCase4SqlServerIntegrationTests.cs) verifies competing distinct payment requests against the real SQL Server wallet implementation. See the limitations below. |
 
 ### Hard Case 4 — concurrent payment reservations
@@ -138,9 +150,9 @@ The verified SQL Server scenario begins with 100 EGP and concurrently sends two 
 
 The test uses a **test-only payment execution pipeline** to connect `PaymentProcessingService` to the real wallet operation. It verifies wallet reservation concurrency, not complete production payment orchestration, and does not fabricate or assert a persisted rejected-payment state. Production pipeline integration and insufficient-funds rejection/state handling remain Person 3’s responsibility.
 
-### Final Task 4 verification and coverage
+### Previously reported Task 4 verification and coverage
 
-The final independent execution used real SQL Server and XPlat Code Coverage: **116 total, 116 passed, 0 failed, 0 skipped**. The solution build succeeded. The individual Hard Case 4 execution reported **1 passed, 0 failed, 0 skipped**.
+The earlier Task 4 independent execution reported by the project owner used real SQL Server and XPlat Code Coverage: **116 total, 116 passed, 0 failed, 0 skipped**. The solution build succeeded. The individual Hard Case 4 execution reported **1 passed, 0 failed, 0 skipped**. This is historical project-owner evidence; the current final-verification run and its separate SQL test status are recorded below after the run.
 
 | Scope | Line coverage |
 |---|---:|
@@ -152,15 +164,35 @@ The final independent execution used real SQL Server and XPlat Code Coverage: **
 
 Overall instrumented application branch coverage was **55.53%**. Both assigned module domains exceed the 70% line-coverage target. These module-specific measurements do **not** establish project-wide domain coverage compliance.
 
-The shared GitHub Actions workflow does not currently configure `PAYLINK_TEST_SQLSERVER`; local SQL Server integration tests passed in the independent verification, but their execution in shared CI is not guaranteed. CI does not currently collect coverage or enforce the domain threshold.
+The shared GitHub Actions workflow does not currently configure `PAYLINK_TEST_SQLSERVER`; integration-test execution in shared CI is not guaranteed. CI does not currently collect coverage or enforce the domain threshold.
 
 Historical results retained for context: the earlier AccountsAndWallet run recorded 41 total, 38 passed, 0 failed and 3 skipped. Its Cobertura snapshot reported 24.63% overall instrumented `PayLink.Api` line coverage (1,215/4,933), 79.10% AccountsAndWallet module line coverage (848/1,072), and 71.43% Domain line coverage (10/14). A later pre-Task-4 full solution run recorded 89 total, 84 passed, 0 failed and 5 skipped (three AccountsAndWallet and two Fees and Commissions SQL Server tests). These historical results are superseded by the final Task 4 results above.
 
 ## Known limitations and integration blockers
 
-- Financial and administrative HTTP endpoints remain disabled until authentication/authorization is integrated.
+- Financial and administrative HTTP mappings are not registered in the production host until authentication/authorization is integrated.
 - Registration idempotency does not guarantee unique customer identity; the existing schema has no unique email/phone identity.
 - Refunds are full-payment only; partial refunds are unsupported.
 - US-46 automated velocity checks and temporary blocking require the separate Fraud Checks integration.
-- Shared CI does not configure the SQL Server test connection; integration-test execution is therefore not guaranteed there, although the final independent local SQL Server run passed.
+- Shared CI does not configure the SQL Server test connection, so SQL tests may be skipped there. The project owner subsequently reported running both suites with SQL Server configured and all seven new Person 1 SQL integration tests passing.
 - Daily limits use the calendar-day interval derived from `AtUtc` (defaulting to UTC now); the requirements do not specify a different timezone.
+
+## Assistant-run verification without SQL Server (11-12-2026)
+
+- `dotnet build PayLink.sln`: succeeded with 0 warnings and 0 errors.
+- `dotnet test PayLink.sln --collect:"XPlat Code Coverage"`: 102 passed, 12 skipped, 0 failed.
+- `dotnet test tests/PayLink.Person1.Api.Tests/PayLink.Person1.Api.Tests.csproj`: 42 passed, 7 skipped, 0 failed.
+- Across the two separate test commands: 144 passed, 19 skipped, 0 failed. The 7 new SQL Server integration cases in the dedicated project were skipped because `PAYLINK_TEST_SQLSERVER` was unavailable. The 12 solution skips also include SQL-dependent tests. These results do not reproduce the separately reported 116/116 SQL Server run.
+- The solution Cobertura report measured AccountsAndWallet Domain coverage at **71.43% (10/14 lines)**. This is the solution report only; the dedicated project is not in the solution and is not included in that coverage result. InMemory tests do not establish SQL Server behavior.
+
+## Latest owner-verified SQL Server run (11-12-2026)
+
+The project owner independently ran both test suites with SQL Server configured and reported successful builds:
+
+| Suite | Passed | Failed | Skipped |
+|---|---:|---:|---:|
+| `PayLink.sln` | 116 | 0 | 0 |
+| `PayLink.Person1.Api.Tests` | 49 | 0 | 0 |
+| Combined | 165 | 0 | 0 |
+
+All seven newly added Person 1 SQL Server integration tests passed in that run. The latest solution Cobertura report, [`coverage.cobertura.xml`](../tests/PayLink.Tests/TestResults/0d72a780-eac4-458d-b62a-cc0f56f7666d/coverage.cobertura.xml), reports AccountsAndWallet Domain line coverage of **71.43% (10/14 lines)**. These are module-specific measurements, not a project-wide coverage claim.

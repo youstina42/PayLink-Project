@@ -1,0 +1,23 @@
+
+using PayLink.Api.Modules.Notifications.Application.DTOs;
+using PayLink.Api.Modules.Notifications.Domain;
+
+namespace PayLink.Api.Modules.Notifications.Application.Interfaces;
+
+public interface INotificationService
+{
+    Task<NotificationResponse> CreateAsync(
+        CreateNotificationRequest request,
+        CancellationToken cancellationToken = default);
+
+    Task<NotificationResponse?> GetByIdAsync(
+        Guid id,
+        CancellationToken cancellationToken = default);
+
+    Task<IReadOnlyList<NotificationResponse>> GetByCustomerAsync(
+        Guid customerId,
+        CancellationToken cancellationToken = default);
+
+    Task ProcessPendingAsync(
+        CancellationToken cancellationToken = default);
+}

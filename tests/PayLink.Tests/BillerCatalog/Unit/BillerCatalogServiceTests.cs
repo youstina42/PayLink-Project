@@ -1303,23 +1303,6 @@ public sealed class BillerCatalogServiceTests
             Task.FromResult(Services.SingleOrDefault(service =>
                 service.BillerId == billerId && service.Id == serviceId));
 
-        public Task<bool> BillerServiceNameExistsAsync(
-            Guid billerId,
-            string trimmedName,
-            Guid? excludedServiceId = null,
-            CancellationToken cancellationToken = default)
-        {
-            LastCancellationToken = cancellationToken;
-
-            return Task.FromResult(Services.Any(service =>
-                service.BillerId == billerId &&
-                (!excludedServiceId.HasValue || service.Id != excludedServiceId.Value) &&
-                string.Equals(
-                    service.Name.Trim(),
-                    trimmedName.Trim(),
-                    StringComparison.OrdinalIgnoreCase)));
-        }
-
         public Task<IReadOnlyList<RequiredField>> GetRequiredFieldsAsync(
             Guid serviceId,
             CancellationToken cancellationToken = default) =>

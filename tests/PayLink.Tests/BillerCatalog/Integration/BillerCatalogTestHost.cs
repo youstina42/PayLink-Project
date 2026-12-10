@@ -3,9 +3,7 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.DependencyInjection.Extensions;
 using PayLink.Api.Data;
-using PayLink.Api.Modules.BillerCatalog.Application.Interfaces;
 using PayLink.Api.Modules.BillerCatalog.DependencyInjection;
 using PayLink.Api.Modules.BillerCatalog.Presentation;
 
@@ -39,8 +37,6 @@ internal sealed class BillerCatalogTestHost : IAsyncDisposable
         builder.Services.AddDbContext<PayLinkDbContext>(options =>
             options.UseInMemoryDatabase(databaseName));
         builder.Services.AddBillerCatalog();
-        builder.Services.RemoveAll<IBillerCatalogRepository>();
-        builder.Services.AddScoped<IBillerCatalogRepository, InMemoryBillerCatalogRepository>();
 
         var application = builder.Build();
         application.MapBillerCatalogEndpoints();

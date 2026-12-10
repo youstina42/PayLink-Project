@@ -1,0 +1,35 @@
+namespace PayLink.Api.Modules.Payments.Application.DTOs;
+
+/// <summary>
+/// A request from a customer (or API client) to start a payment.
+/// The <see cref="IdempotencyKey"/> identifies the logical request: sending the
+/// same key again must return the original result instead of charging twice.
+/// </summary>
+public sealed record CreatePaymentRequest(
+    Guid CustomerId,
+    Guid ServiceId,
+    decimal Amount,
+    string IdempotencyKey,
+    Guid? AgentId = null);
+
+/// <summary>
+/// The immutable result of a payment request as returned to the caller.
+/// Equality of two <see cref="PaymentResult"/> values means the caller received
+/// exactly the same payment, reference and amounts.
+/// </summary>
+public sealed record PaymentResult(
+    Guid PaymentId,
+    string Reference,
+    string State,
+    decimal Amount,
+    decimal Fee,
+    decimal Total);
+
+/// <summary>
+/// Wraps the payment result with whether this call replayed an earlier request.
+/// <see cref="IsReplay"/> is false for the request that created the payment and
+/// true for every subsequent request carrying the same idempotency key.
+/// </summary>
+public sealed record CreatePaymentOutcome(
+    PaymentResult Payment,
+    bool IsReplay);

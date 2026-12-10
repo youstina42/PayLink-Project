@@ -9,11 +9,15 @@ using PayLink.Api.Modules.FeesAndCommissions.Application.Interfaces;
 using PayLink.Api.Modules.FeesAndCommissions.Application.Services;
 using PayLink.Api.Modules.FeesAndCommissions.Domain;
 using PayLink.Api.Modules.FeesAndCommissions.Infrastructure.Persistence;
+using PayLink.Api.Modules.BillerCatalog.DependencyInjection;
+using PayLink.Api.Modules.BillerCatalog.Presentation;
 
 var builder = WebApplication.CreateBuilder(args);
 
 builder.Services.AddDbContext<PayLinkDbContext>(options =>
     options.UseSqlServer(builder.Configuration.GetConnectionString("DefaultConnection")));
+
+builder.Services.AddBillerCatalog();
 
 builder.Services.AddScoped<IAccountsAndWalletRepository, EfAccountsAndWalletRepository>();
 builder.Services.AddScoped<IAccountsAndWalletService, AccountsAndWalletService>();
@@ -54,5 +58,7 @@ app.MapGet("/health", async (PayLinkDbContext dbContext) =>
         return Results.StatusCode(503);
     }
 });
+
+app.MapBillerCatalogEndpoints();
 
 app.Run();

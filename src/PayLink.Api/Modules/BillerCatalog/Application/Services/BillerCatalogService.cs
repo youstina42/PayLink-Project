@@ -1,0 +1,618 @@
+using PayLink.Api.Data;
+using PayLink.Api.Modules.BillerCatalog.Application.DTOs;
+using PayLink.Api.Modules.BillerCatalog.Application.Exceptions;
+using PayLink.Api.Modules.BillerCatalog.Application.Interfaces;
+using PayLink.Api.Modules.BillerCatalog.Application.Validators;
+
+namespace PayLink.Api.Modules.BillerCatalog.Application.Services;
+
+public sealed class BillerCatalogService : IBillerCatalogService
+{
+    private readonly IBillerCatalogRepository _repository;
+    private readonly CustomerInputValidator _customerInputValidator;
+
+    public BillerCatalogService(
+        IBillerCatalogRepository repository,
+        CustomerInputValidator customerInputValidator)
+    {
+        _repository = repository;
+        _customerInputValidator = customerInputValidator;
+    }
+
+    public async Task<IReadOnlyList<BillerDto>> GetBillersAsync(
+        string? status,
+        CancellationToken cancellationToken = default)
+    {
+        var billers = await _repository.GetBillersAsync(cancellationToken);
+        var query = billers.AsEnumerable();
+
+        if (!string.IsNullOrWhiteSpace(status))
+        {
+            var normalizedStatus = status.Trim();
+            query = query.Where(biller =>
+                string.Equals(biller.Status, normalizedStatus, StringComparison.OrdinalIgnoreCase));
+        }
+
+        return query.Select(ToDto).ToArray();
+    }
+
+    public async Task<BillerDto> GetBillerAsync(
+        Guid id,
+        CancellationToken cancellationToken = default)
+    {
+        var biller = await _repository.GetBillerAsync(id, cancellationToken);
+        return biller is null
+            ? throw NotFound("Biller not found.")
+            : ToDto(biller);
+    }
+
+    public async Task<BillerDto> CreateBillerAsync(
+        CreateBillerRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        if (HasMissingBillerFields(
+                request.Code,
+                request.Name,
+                request.ServiceType,
+                request.Protocol,
+                request.Status,
+                request.AdapterKey))
+        {
+            throw Validation("All biller fields are required.");
+        }
+
+        var code = request.Code.Trim().ToUpperInvariant();
+        var protocol = request.Protocol.Trim().ToUpperInvariant();
+        var status = request.Status.Trim();
+
+        ValidateProtocol(protocol);
+        status = NormalizeBillerStatus(status);
+
+        if (await _repository.BillerCodeExistsAsync(code, cancellationToken: cancellationToken))
+        {
+            throw Conflict("Biller code already exists.");
+        }
+
+        var biller = new Biller
+        {
+            Id = Guid.NewGuid(),
+            Code = code,
+            Name = request.Name.Trim(),
+            ServiceType = request.ServiceType.Trim(),
+            Protocol = protocol,
+            Status = status,
+            AdapterKey = request.AdapterKey.Trim()
+        };
+
+        _repository.Add(biller);
+        await _repository.SaveChangesAsync(cancellationToken);
+        return ToDto(biller);
+    }
+
+    public async Task<BillerDto> ReplaceBillerAsync(
+        Guid id,
+        UpdateBillerRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        var biller = await GetBillerEntityAsync(id, cancellationToken);
+
+        if (HasMissingBillerFields(
+                request.Code,
+                request.Name,
+                request.ServiceType,
+                request.Protocol,
+                request.Status,
+                request.AdapterKey))
+        {
+            throw Validation("All biller fields are required.");
+        }
+
+        var code = request.Code!.Trim().ToUpperInvariant();
+        var protocol = request.Protocol!.Trim().ToUpperInvariant();
+        var status = request.Status!.Trim();
+
+        ValidateProtocol(protocol);
+        status = NormalizeBillerStatus(status);
+
+        if (await _repository.BillerCodeExistsAsync(code, id, cancellationToken))
+        {
+            throw Conflict("Another biller already uses this code.");
+        }
+
+        biller.Code = code;
+        biller.Name = request.Name!.Trim();
+        biller.ServiceType = request.ServiceType!.Trim();
+        biller.Protocol = protocol;
+        biller.Status = status;
+        biller.AdapterKey = request.AdapterKey!.Trim();
+
+        await _repository.SaveChangesAsync(cancellationToken);
+        return ToDto(biller);
+    }
+
+    public async Task<BillerDto> PatchBillerAsync(
+        Guid id,
+        UpdateBillerRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        var biller = await GetBillerEntityAsync(id, cancellationToken);
+
+        if (request.Code is null &&
+            request.Name is null &&
+            request.ServiceType is null &&
+            request.Protocol is null &&
+            request.Status is null &&
+            request.AdapterKey is null)
+        {
+            throw Validation("At least one field must be provided.");
+        }
+
+        if (HasBlankProvidedBillerField(
+                request.Code,
+                request.Name,
+                request.ServiceType,
+                request.Protocol,
+                request.Status,
+                request.AdapterKey))
+        {
+            throw Validation("Provided fields cannot be empty.");
+        }
+
+        var code = request.Code?.Trim().ToUpperInvariant();
+        var protocol = request.Protocol?.Trim().ToUpperInvariant();
+        var status = request.Status?.Trim();
+
+        if (protocol is not null)
+        {
+            ValidateProtocol(protocol);
+        }
+
+        if (status is not null)
+        {
+            status = NormalizeBillerStatus(status);
+        }
+
+        if (code is not null)
+        {
+            if (await _repository.BillerCodeExistsAsync(code, id, cancellationToken))
+            {
+                throw Conflict("Another biller already uses this code.");
+            }
+
+            biller.Code = code;
+        }
+
+        if (request.Name is not null)
+        {
+            biller.Name = request.Name.Trim();
+        }
+
+        if (request.ServiceType is not null)
+        {
+            biller.ServiceType = request.ServiceType.Trim();
+        }
+
+        if (protocol is not null)
+        {
+            biller.Protocol = protocol;
+        }
+
+        if (status is not null)
+        {
+            biller.Status = status;
+        }
+
+        if (request.AdapterKey is not null)
+        {
+            biller.AdapterKey = request.AdapterKey.Trim();
+        }
+
+        await _repository.SaveChangesAsync(cancellationToken);
+        return ToDto(biller);
+    }
+
+    public async Task<BillerServiceDto> CreateBillerServiceAsync(
+        Guid billerId,
+        CreateBillerServiceRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        var biller = await GetBillerEntityAsync(billerId, cancellationToken);
+
+        if (!IsActive(biller.Status))
+        {
+            throw Validation("Cannot add a service to an inactive biller.");
+        }
+
+        ValidateServiceName(request.Name);
+        ValidateAmounts(request.MinAmount, request.MaxAmount);
+
+        var service = new BillerService
+        {
+            Id = Guid.NewGuid(),
+            BillerId = billerId,
+            Name = request.Name.Trim(),
+            MinAmount = request.MinAmount,
+            MaxAmount = request.MaxAmount,
+            Status = "Active"
+        };
+
+        _repository.Add(service);
+        await _repository.SaveChangesAsync(cancellationToken);
+        return ToDto(service);
+    }
+
+    public async Task<IReadOnlyList<BillerServiceDto>> GetBillerServicesAsync(
+        Guid billerId,
+        CancellationToken cancellationToken = default)
+    {
+        _ = await GetBillerEntityAsync(billerId, cancellationToken);
+        var services = await _repository.GetBillerServicesAsync(billerId, cancellationToken);
+
+        return services.Select(ToDto).ToArray();
+    }
+
+    public async Task<BillerServiceDto> GetBillerServiceAsync(
+        Guid billerId,
+        Guid serviceId,
+        CancellationToken cancellationToken = default)
+    {
+        var service = await _repository.GetBillerServiceAsync(billerId, serviceId, cancellationToken);
+        return service is null
+            ? throw NotFound("Service not found for this biller.")
+            : ToDto(service);
+    }
+
+    public async Task<BillerServiceDto> UpdateBillerServiceAsync(
+        Guid billerId,
+        Guid serviceId,
+        UpdateBillerServiceRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        var biller = await GetBillerEntityAsync(billerId, cancellationToken);
+
+        if (!IsActive(biller.Status))
+        {
+            throw Validation("Cannot update services for an inactive biller.");
+        }
+
+        var service = await GetBillerServiceEntityAsync(billerId, serviceId, cancellationToken);
+        ValidateServiceName(request.Name);
+        ValidateAmounts(request.MinAmount, request.MaxAmount);
+
+        service.Name = request.Name.Trim();
+        service.MinAmount = request.MinAmount;
+        service.MaxAmount = request.MaxAmount;
+
+        await _repository.SaveChangesAsync(cancellationToken);
+        return ToDto(service);
+    }
+
+    public async Task<BillerServiceDto> UpdateBillerServiceStatusAsync(
+        Guid billerId,
+        Guid serviceId,
+        UpdateBillerServiceStatusRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        var biller = await GetBillerEntityAsync(billerId, cancellationToken);
+
+        if (!IsActive(biller.Status))
+        {
+            throw Validation("Cannot update services for an inactive biller.");
+        }
+
+        var service = await GetBillerServiceEntityAsync(billerId, serviceId, cancellationToken);
+
+        if (string.IsNullOrWhiteSpace(request.Status))
+        {
+            throw Validation("Status is required.");
+        }
+
+        var status = request.Status.Trim();
+        if (!IsActive(status) && !IsInactive(status))
+        {
+            throw Validation("Status must be Active or Inactive.");
+        }
+
+        service.Status = IsActive(status) ? "Active" : "Inactive";
+        await _repository.SaveChangesAsync(cancellationToken);
+        return ToDto(service);
+    }
+
+    public async Task<RequiredFieldDto> CreateRequiredFieldAsync(
+        Guid billerId,
+        Guid serviceId,
+        CreateRequiredFieldRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        var biller = await GetBillerEntityAsync(billerId, cancellationToken);
+
+        if (!IsActive(biller.Status))
+        {
+            throw Validation("Cannot add required fields to an inactive biller.");
+        }
+
+        var service = await GetBillerServiceEntityAsync(billerId, serviceId, cancellationToken);
+
+        if (!IsActive(service.Status))
+        {
+            throw Validation("Cannot add required fields to an inactive service.");
+        }
+
+        ValidateRequiredFieldValues(request.Label, request.Type, request.ValidationRule);
+
+        var label = request.Label.Trim();
+        if (await _repository.RequiredFieldLabelExistsAsync(serviceId, label, cancellationToken: cancellationToken))
+        {
+            throw Conflict("A required field with this label already exists for this service.");
+        }
+
+        var field = new RequiredField
+        {
+            Id = Guid.NewGuid(),
+            ServiceId = serviceId,
+            Label = label,
+            Type = request.Type.Trim(),
+            ValidationRule = request.ValidationRule.Trim()
+        };
+
+        _repository.Add(field);
+        await _repository.SaveChangesAsync(cancellationToken);
+        return ToDto(field);
+    }
+
+    public async Task<IReadOnlyList<RequiredFieldDto>> GetRequiredFieldsAsync(
+        Guid billerId,
+        Guid serviceId,
+        CancellationToken cancellationToken = default)
+    {
+        _ = await GetBillerServiceEntityAsync(billerId, serviceId, cancellationToken);
+        var fields = await _repository.GetRequiredFieldsAsync(serviceId, cancellationToken);
+        return fields.Select(ToDto).ToArray();
+    }
+
+    public async Task<RequiredFieldDto> UpdateRequiredFieldAsync(
+        Guid billerId,
+        Guid serviceId,
+        Guid fieldId,
+        UpdateRequiredFieldRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        _ = await GetBillerServiceEntityAsync(billerId, serviceId, cancellationToken);
+        var field = await _repository.GetRequiredFieldAsync(serviceId, fieldId, cancellationToken);
+
+        if (field is null)
+        {
+            throw NotFound("Required field not found.");
+        }
+
+        ValidateRequiredFieldValues(request.Label, request.Type, request.ValidationRule);
+        var label = request.Label.Trim();
+
+        if (await _repository.RequiredFieldLabelExistsAsync(
+                serviceId,
+                label,
+                fieldId,
+                cancellationToken))
+        {
+            throw Conflict("A required field with this label already exists for this service.");
+        }
+
+        field.Label = label;
+        field.Type = request.Type.Trim();
+        field.ValidationRule = request.ValidationRule.Trim();
+
+        await _repository.SaveChangesAsync(cancellationToken);
+        return ToDto(field);
+    }
+
+    public async Task DeleteRequiredFieldAsync(
+        Guid billerId,
+        Guid serviceId,
+        Guid fieldId,
+        CancellationToken cancellationToken = default)
+    {
+        _ = await GetBillerServiceEntityAsync(billerId, serviceId, cancellationToken);
+        var field = await _repository.GetRequiredFieldAsync(serviceId, fieldId, cancellationToken);
+
+        if (field is null)
+        {
+            throw NotFound("Required field not found.");
+        }
+
+        _repository.Remove(field);
+        await _repository.SaveChangesAsync(cancellationToken);
+    }
+
+    public async Task<CustomerInputValidationResultDto> ValidateCustomerInputAsync(
+        Guid billerId,
+        Guid serviceId,
+        ValidateCustomerInputRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        var service = await _repository.GetBillerServiceAsync(billerId, serviceId, cancellationToken);
+        if (service is null)
+        {
+            throw NotFound("Service not found for this biller.");
+        }
+
+        var biller = await _repository.GetBillerAsync(billerId, cancellationToken);
+        if (biller is null)
+        {
+            throw NotFound("Biller not found.");
+        }
+
+        if (!IsActive(biller.Status))
+        {
+            throw Validation("This biller is currently inactive.");
+        }
+
+        if (!IsActive(service.Status))
+        {
+            throw Validation("This service is currently inactive.");
+        }
+
+        if (request.CustomerInputs is null)
+        {
+            return new CustomerInputValidationResultDto
+            {
+                IsValid = false,
+                Errors = ["CustomerInputs cannot be null."]
+            };
+        }
+
+        var fields = await _repository.GetRequiredFieldsAsync(serviceId, cancellationToken);
+        var errors = _customerInputValidator.Validate(fields.ToList(), request.CustomerInputs);
+
+        return errors.Count > 0
+            ? new CustomerInputValidationResultDto
+            {
+                IsValid = false,
+                Errors = errors
+            }
+            : new CustomerInputValidationResultDto
+            {
+                IsValid = true,
+                Message = "Customer inputs are valid."
+            };
+    }
+
+    private async Task<Biller> GetBillerEntityAsync(Guid id, CancellationToken cancellationToken)
+    {
+        var biller = await _repository.GetBillerAsync(id, cancellationToken);
+        return biller ?? throw NotFound("Biller not found.");
+    }
+
+    private async Task<BillerService> GetBillerServiceEntityAsync(
+        Guid billerId,
+        Guid serviceId,
+        CancellationToken cancellationToken)
+    {
+        var service = await _repository.GetBillerServiceAsync(billerId, serviceId, cancellationToken);
+        return service ?? throw NotFound("Service not found for this biller.");
+    }
+
+    private static bool HasMissingBillerFields(
+        string? code,
+        string? name,
+        string? serviceType,
+        string? protocol,
+        string? status,
+        string? adapterKey) =>
+        string.IsNullOrWhiteSpace(code) ||
+        string.IsNullOrWhiteSpace(name) ||
+        string.IsNullOrWhiteSpace(serviceType) ||
+        string.IsNullOrWhiteSpace(protocol) ||
+        string.IsNullOrWhiteSpace(status) ||
+        string.IsNullOrWhiteSpace(adapterKey);
+
+    private static bool HasBlankProvidedBillerField(
+        string? code,
+        string? name,
+        string? serviceType,
+        string? protocol,
+        string? status,
+        string? adapterKey) =>
+        (code is not null && string.IsNullOrWhiteSpace(code)) ||
+        (name is not null && string.IsNullOrWhiteSpace(name)) ||
+        (serviceType is not null && string.IsNullOrWhiteSpace(serviceType)) ||
+        (protocol is not null && string.IsNullOrWhiteSpace(protocol)) ||
+        (status is not null && string.IsNullOrWhiteSpace(status)) ||
+        (adapterKey is not null && string.IsNullOrWhiteSpace(adapterKey));
+
+    private static void ValidateProtocol(string protocol)
+    {
+        if (protocol is not ("REST" or "SOAP" or "BATCH"))
+        {
+            throw Validation("Protocol must be REST, SOAP, or BATCH.");
+        }
+    }
+
+    private static string NormalizeBillerStatus(string status)
+    {
+        if (IsActive(status))
+        {
+            return "Active";
+        }
+
+        if (IsInactive(status))
+        {
+            return "Inactive";
+        }
+
+        throw Validation("Status must be Active or Inactive.");
+    }
+
+    private static bool IsActive(string status) =>
+        status.Equals("Active", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsInactive(string status) =>
+        status.Equals("Inactive", StringComparison.OrdinalIgnoreCase);
+
+    private static void ValidateServiceName(string name)
+    {
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            throw Validation("Service name is required.");
+        }
+    }
+
+    private static void ValidateAmounts(decimal minAmount, decimal maxAmount)
+    {
+        if (minAmount < 0 || maxAmount <= 0 || minAmount > maxAmount)
+        {
+            throw Validation("Invalid minimum or maximum amount.");
+        }
+    }
+
+    private static void ValidateRequiredFieldValues(string label, string type, string validationRule)
+    {
+        if (string.IsNullOrWhiteSpace(label) ||
+            string.IsNullOrWhiteSpace(type) ||
+            string.IsNullOrWhiteSpace(validationRule))
+        {
+            throw Validation("Label, Type, and ValidationRule are required.");
+        }
+    }
+
+    private static BillerDto ToDto(Biller biller) =>
+        new()
+        {
+            Id = biller.Id,
+            Code = biller.Code,
+            Name = biller.Name,
+            ServiceType = biller.ServiceType,
+            Protocol = biller.Protocol,
+            Status = biller.Status,
+            AdapterKey = biller.AdapterKey
+        };
+
+    private static BillerServiceDto ToDto(BillerService service) =>
+        new()
+        {
+            Id = service.Id,
+            BillerId = service.BillerId,
+            Name = service.Name,
+            MinAmount = service.MinAmount,
+            MaxAmount = service.MaxAmount,
+            Status = service.Status
+        };
+
+    private static RequiredFieldDto ToDto(RequiredField field) =>
+        new()
+        {
+            Id = field.Id,
+            ServiceId = field.ServiceId,
+            Label = field.Label,
+            Type = field.Type,
+            ValidationRule = field.ValidationRule
+        };
+
+    private static BillerCatalogException NotFound(string message) =>
+        new(BillerCatalogErrorKind.NotFound, message);
+
+    private static BillerCatalogException Validation(string message) =>
+        new(BillerCatalogErrorKind.Validation, message);
+
+    private static BillerCatalogException Conflict(string message) =>
+        new(BillerCatalogErrorKind.Conflict, message);
+}

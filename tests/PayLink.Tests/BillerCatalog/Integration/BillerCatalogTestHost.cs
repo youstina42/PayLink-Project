@@ -4,7 +4,7 @@ using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using PayLink.Api.Data;
-using PayLink.Api.Modules.BillerCatalog.Application.Validators;
+using PayLink.Api.Modules.BillerCatalog.DependencyInjection;
 using PayLink.Api.Modules.BillerCatalog.Presentation;
 
 namespace PayLink.Tests.BillerCatalog.Integration;
@@ -36,7 +36,7 @@ internal sealed class BillerCatalogTestHost : IAsyncDisposable
         builder.WebHost.UseTestServer();
         builder.Services.AddDbContext<PayLinkDbContext>(options =>
             options.UseInMemoryDatabase(databaseName));
-        builder.Services.AddScoped<CustomerInputValidator>();
+        builder.Services.AddBillerCatalog();
 
         var application = builder.Build();
         application.MapBillerCatalogEndpoints();

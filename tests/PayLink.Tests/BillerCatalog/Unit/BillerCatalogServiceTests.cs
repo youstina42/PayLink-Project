@@ -951,7 +951,8 @@ public sealed class BillerCatalogServiceTests
 
         public Task<IReadOnlyList<Biller>> GetBillersAsync(
             CancellationToken cancellationToken = default) =>
-            Task.FromResult<IReadOnlyList<Biller>>(Billers.ToArray());
+            Task.FromResult<IReadOnlyList<Biller>>(
+                Billers.OrderBy(biller => biller.Name).ToArray());
 
         public Task<Biller?> GetBillerAsync(
             Guid id,
@@ -970,7 +971,10 @@ public sealed class BillerCatalogServiceTests
             Guid billerId,
             CancellationToken cancellationToken = default) =>
             Task.FromResult<IReadOnlyList<BillerService>>(
-                Services.Where(service => service.BillerId == billerId).ToArray());
+                Services
+                    .Where(service => service.BillerId == billerId)
+                    .OrderBy(service => service.Name)
+                    .ToArray());
 
         public Task<BillerService?> GetBillerServiceAsync(
             Guid billerId,

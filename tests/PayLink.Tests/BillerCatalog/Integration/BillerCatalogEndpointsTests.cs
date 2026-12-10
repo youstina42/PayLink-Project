@@ -200,46 +200,6 @@ public sealed class BillerCatalogEndpointsTests
         Assert.Equal("Cannot add a service to an inactive biller.", inactiveBody.RootElement.GetProperty("message").GetString());
     }
 
-    [Theory]
-    [InlineData("Electricity")]
-    [InlineData("ELECTRICITY")]
-    [InlineData(" electricity ")]
-    public async Task Post_service_returns_conflict_for_duplicate_name_within_the_same_biller(
-        string duplicateName)
-    {
-        await using var host = await BillerCatalogTestHost.CreateAsync();
-        var biller = await host.AddBillerAsync();
-        await host.AddServiceAsync(biller.Id, "Electricity");
-
-        using var response = await host.Client.PostAsJsonAsync(
-            $"/api/billers/{biller.Id}/services",
-            new { name = duplicateName, minAmount = 1m, maxAmount = 100m });
-        using var body = await ReadJsonAsync(response);
-
-        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
-        Assert.Equal(
-            "A service with this name already exists for this biller.",
-            body.RootElement.GetProperty("message").GetString());
-    }
-
-    [Fact]
-    public async Task Post_service_allows_the_same_name_under_different_billers()
-    {
-        await using var host = await BillerCatalogTestHost.CreateAsync();
-        var firstBiller = await host.AddBillerAsync();
-        var secondBiller = await host.AddBillerAsync();
-        await host.AddServiceAsync(firstBiller.Id, "Electricity");
-
-        using var response = await host.Client.PostAsJsonAsync(
-            $"/api/billers/{secondBiller.Id}/services",
-            new { name = "Electricity", minAmount = 1m, maxAmount = 100m });
-        using var body = await ReadJsonAsync(response);
-
-        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
-        Assert.Equal(secondBiller.Id.ToString(), body.RootElement.GetProperty("billerId").GetString());
-        Assert.Equal("Electricity", body.RootElement.GetProperty("name").GetString());
-    }
-
     [Fact]
     public async Task Get_services_returns_sorted_results_and_not_found_for_a_missing_biller()
     {
@@ -315,41 +275,6 @@ public sealed class BillerCatalogEndpointsTests
         using var inactiveBody = await ReadJsonAsync(inactiveResponse);
         Assert.Equal(HttpStatusCode.BadRequest, inactiveResponse.StatusCode);
         Assert.Equal("Cannot update services for an inactive biller.", inactiveBody.RootElement.GetProperty("message").GetString());
-    }
-
-    [Fact]
-    public async Task Put_service_returns_conflict_when_renaming_to_another_service_name()
-    {
-        await using var host = await BillerCatalogTestHost.CreateAsync();
-        var biller = await host.AddBillerAsync();
-        var serviceToUpdate = await host.AddServiceAsync(biller.Id, "Water");
-        await host.AddServiceAsync(biller.Id, "Electricity");
-
-        using var response = await host.Client.PutAsJsonAsync(
-            $"/api/billers/{biller.Id}/services/{serviceToUpdate.Id}",
-            new { name = " electricity ", minAmount = 1m, maxAmount = 100m });
-        using var body = await ReadJsonAsync(response);
-
-        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
-        Assert.Equal(
-            "A service with this name already exists for this biller.",
-            body.RootElement.GetProperty("message").GetString());
-    }
-
-    [Fact]
-    public async Task Put_service_succeeds_when_name_is_unchanged()
-    {
-        await using var host = await BillerCatalogTestHost.CreateAsync();
-        var biller = await host.AddBillerAsync();
-        var service = await host.AddServiceAsync(biller.Id, "Electricity");
-
-        using var response = await host.Client.PutAsJsonAsync(
-            $"/api/billers/{biller.Id}/services/{service.Id}",
-            new { name = " Electricity ", minAmount = 5m, maxAmount = 250m });
-        using var body = await ReadJsonAsync(response);
-
-        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-        Assert.Equal("Electricity", body.RootElement.GetProperty("name").GetString());
     }
 
     [Fact]

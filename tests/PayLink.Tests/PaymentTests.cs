@@ -4,7 +4,7 @@ using PayLink.Api.Modules.Payments.Domain;
 namespace PayLink.Tests;
 
 /// <summary>
-/// RED tests for Feature 2 / Task 2: the payment state lifecycle.
+/// Tests for Feature 2 / Task 2: the payment state lifecycle.
 ///
 /// The nine state-changing transitions and the allowed Unknown -> Unknown no-op
 /// are defined by the Phase 1 state diagram. Every other transition must be
@@ -329,6 +329,157 @@ public sealed class PaymentTests
         Assert.False(payment.CanTransitionTo(PaymentState.Refunded));
         Assert.Throws<InvalidPaymentStateTransitionException>(() => payment.Refund());
         Assert.Equal(fromState.ToString(), payment.State);
+    }
+
+    // ---------------------------------------------------------------------
+    // Enum, persistence and defensive-behaviour contract
+    // ---------------------------------------------------------------------
+
+    [Fact]
+    public void PaymentState_contains_exactly_the_eight_documented_states()
+    {
+        // Assert: no state is missing, duplicated, renamed, or extra.
+        var expected = new[]
+        {
+            PaymentState.Initiated,
+            PaymentState.FundsHeld,
+            PaymentState.SentToBiller,
+            PaymentState.Completed,
+            PaymentState.Rejected,
+            PaymentState.Failed,
+            PaymentState.Unknown,
+            PaymentState.Refunded
+        };
+
+        Assert.Equal<PaymentState>(expected, Enum.GetValues<PaymentState>());
+    }
+
+    [Fact]
+    public void PaymentStates_string_constants_match_the_enum_member_names()
+    {
+        // Assert: the compatibility constants and the enum cannot drift apart.
+        Assert.Equal(PaymentStates.Initiated, PaymentState.Initiated.ToString());
+        Assert.Equal(PaymentStates.FundsHeld, PaymentState.FundsHeld.ToString());
+        Assert.Equal(PaymentStates.SentToBiller, PaymentState.SentToBiller.ToString());
+        Assert.Equal(PaymentStates.Completed, PaymentState.Completed.ToString());
+        Assert.Equal(PaymentStates.Rejected, PaymentState.Rejected.ToString());
+        Assert.Equal(PaymentStates.Failed, PaymentState.Failed.ToString());
+        Assert.Equal(PaymentStates.Unknown, PaymentState.Unknown.ToString());
+        Assert.Equal(PaymentStates.Refunded, PaymentState.Refunded.ToString());
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("unknown")]     // wrong case
+    [InlineData(" Unknown ")]   // surrounding whitespace
+    [InlineData("0")]           // defined member, but numeric
+    [InlineData("99")]          // undefined numeric value
+    [InlineData("NotAState")]   // unknown name
+    public void Invalid_persisted_state_is_rejected_safely(string? persistedState)
+    {
+        // Arrange
+        var payment = new Payment { State = persistedState! };
+
+        // Assert: an unrecognized stored value can never authorize a transition.
+        Assert.False(payment.CanTransitionTo(PaymentState.Completed));
+        Assert.False(payment.CanTransitionTo(PaymentState.Unknown));
+        Assert.Throws<InvalidPaymentStateTransitionException>(
+            () => payment.TransitionTo(PaymentState.Completed));
+        Assert.Equal(persistedState, payment.State);
+    }
+
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(8)]
+    public void Undefined_enum_target_is_rejected(int rawState)
+    {
+        // Arrange
+        var payment = NewPayment(PaymentState.Initiated);
+        var undefinedState = (PaymentState)rawState;
+
+        // Assert
+        Assert.False(payment.CanTransitionTo(undefinedState));
+        Assert.Throws<InvalidPaymentStateTransitionException>(
+            () => payment.TransitionTo(undefinedState));
+        Assert.Equal(PaymentState.Initiated.ToString(), payment.State);
+    }
+
+    [Fact]
+    public void CanTransitionTo_is_a_pure_check()
+    {
+        // Arrange
+        var payment = NewPayment(PaymentState.Initiated);
+        payment.RejectionReason = "unchanged";
+
+        // Act: ask about one allowed and one rejected target.
+        var allowed = payment.CanTransitionTo(PaymentState.FundsHeld);
+        var rejected = payment.CanTransitionTo(PaymentState.Completed);
+
+        // Assert: the query never mutates the payment.
+        Assert.True(allowed);
+        Assert.False(rejected);
+        Assert.Equal(PaymentState.Initiated.ToString(), payment.State);
+        Assert.Equal("unchanged", payment.RejectionReason);
+    }
+
+    [Fact]
+    public void Fail_keeps_the_existing_reason_when_the_transition_is_invalid()
+    {
+        // Arrange
+        var payment = NewPayment(PaymentState.Completed);
+        payment.RejectionReason = "original reason";
+
+        // Act / Assert
+        Assert.Throws<InvalidPaymentStateTransitionException>(
+            () => payment.Fail("replacement reason"));
+        Assert.Equal(PaymentState.Completed.ToString(), payment.State);
+        Assert.Equal("original reason", payment.RejectionReason);
+    }
+
+    [Fact]
+    public void Unknown_to_unknown_no_op_does_not_change_other_payment_data()
+    {
+        // Arrange
+        var payment = NewPayment(PaymentState.Unknown);
+        payment.Amount = 100m;
+        payment.Total = 102.50m;
+        payment.AwaitingReconciliation = true;
+
+        // Act
+        payment.MarkUnknown();
+
+        // Assert: the hold and money data stay exactly as they were.
+        Assert.Equal(PaymentState.Unknown.ToString(), payment.State);
+        Assert.Equal(100m, payment.Amount);
+        Assert.Equal(102.50m, payment.Total);
+        Assert.True(payment.AwaitingReconciliation);
+        Assert.Null(payment.RejectionReason);
+    }
+
+    [Fact]
+    public void Refund_changes_only_the_state_and_does_not_touch_money_fields()
+    {
+        // Arrange
+        var payment = NewPayment(PaymentState.Failed);
+        payment.Amount = 100m;
+        payment.Fee = 2.50m;
+        payment.Total = 102.50m;
+        payment.CommissionAmount = 1m;
+        payment.RejectionReason = FailureReason;
+        payment.AwaitingReconciliation = true;
+
+        // Act
+        payment.Refund();
+
+        // Assert: the entity never releases funds or credits a wallet itself.
+        Assert.Equal(PaymentState.Refunded.ToString(), payment.State);
+        Assert.Equal(100m, payment.Amount);
+        Assert.Equal(2.50m, payment.Fee);
+        Assert.Equal(102.50m, payment.Total);
+        Assert.Equal(1m, payment.CommissionAmount);
+        Assert.Equal(FailureReason, payment.RejectionReason);
+        Assert.True(payment.AwaitingReconciliation);
     }
 
     private static Payment NewPayment(PaymentState state) =>

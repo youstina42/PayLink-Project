@@ -3,8 +3,9 @@ namespace PayLink.Api.Modules.Payments.Domain;
 /// <summary>
 /// The payment states from the Phase 1 state diagram. Only these transitions are
 /// allowed: Initiated to FundsHeld or Rejected, FundsHeld to SentToBiller,
-/// SentToBiller to Completed, Rejected, Failed or Unknown, Unknown to Completed,
-/// Failed or Refunded, and Completed to Refunded.
+/// SentToBiller to Completed, Failed or Unknown, Unknown to Unknown (an
+/// idempotent no-op), Unknown to Completed or Failed, and Failed to Refunded.
+/// Completed, Rejected and Refunded are terminal states.
 /// </summary>
 public static class PaymentStates
 {

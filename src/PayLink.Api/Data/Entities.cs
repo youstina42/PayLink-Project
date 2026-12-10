@@ -176,9 +176,18 @@ public class Payment
 
     /// <summary>
     /// Returns whether the payment may move from its current state to
-    /// <paramref name="next"/>.
+    /// <paramref name="next"/>. This is a pure check: it never mutates state.
     /// </summary>
-    public bool CanTransitionTo(PaymentState next) => false;
+    public bool CanTransitionTo(PaymentState next)
+    {
+        if (!Enum.IsDefined(typeof(PaymentState), next) ||
+            !TryParseState(State, out var current))
+        {
+            return false;
+        }
+
+        return IsAllowedTransition(current, next);
+    }
 
     /// <summary>
     /// Moves the payment to <paramref name="next"/> when the transition is
@@ -187,7 +196,12 @@ public class Payment
     /// </summary>
     public void TransitionTo(PaymentState next)
     {
-        // RED: the transition rules are implemented in GREEN.
+        if (!CanTransitionTo(next))
+        {
+            throw new InvalidPaymentStateTransitionException();
+        }
+
+        State = next.ToString();
     }
 
     /// <summary>Marks a timed-out payment as Unknown.</summary>
@@ -197,10 +211,43 @@ public class Payment
     public void Complete() => TransitionTo(PaymentState.Completed);
 
     /// <summary>Fails a payment after the biller refuses it or reconciliation proves failure.</summary>
-    public void Fail(string reason) => TransitionTo(PaymentState.Failed);
+    public void Fail(string reason)
+    {
+        TransitionTo(PaymentState.Failed);
+        RejectionReason = reason;
+    }
 
     /// <summary>Refunds a failed payment after its held funds are released.</summary>
     public void Refund() => TransitionTo(PaymentState.Refunded);
+
+    private static bool IsAllowedTransition(PaymentState from, PaymentState to) =>
+        (from, to) switch
+        {
+            (PaymentState.Initiated, PaymentState.FundsHeld) => true,
+            (PaymentState.Initiated, PaymentState.Rejected) => true,
+            (PaymentState.FundsHeld, PaymentState.SentToBiller) => true,
+            (PaymentState.SentToBiller, PaymentState.Completed) => true,
+            (PaymentState.SentToBiller, PaymentState.Failed) => true,
+            (PaymentState.SentToBiller, PaymentState.Unknown) => true,
+            (PaymentState.Unknown, PaymentState.Unknown) => true,
+            (PaymentState.Unknown, PaymentState.Completed) => true,
+            (PaymentState.Unknown, PaymentState.Failed) => true,
+            (PaymentState.Failed, PaymentState.Refunded) => true,
+            _ => false
+        };
+
+    private static bool TryParseState(string state, out PaymentState parsed)
+    {
+        if (Enum.TryParse<PaymentState>(state, ignoreCase: false, out parsed) &&
+            Enum.IsDefined(typeof(PaymentState), parsed) &&
+            string.Equals(state, parsed.ToString(), StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        parsed = default;
+        return false;
+    }
 }
 
 public class AgentCommission

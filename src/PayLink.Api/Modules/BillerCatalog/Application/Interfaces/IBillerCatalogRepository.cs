@@ -5,9 +5,10 @@ namespace PayLink.Api.Modules.BillerCatalog.Application.Interfaces;
 public interface IBillerCatalogRepository
 {
     /// <summary>
-    /// Gets billers ordered by Name using the persistence provider's native ordering.
+    /// Gets billers matching the optional status, ordered by Name using the persistence provider's native ordering.
     /// </summary>
     Task<IReadOnlyList<Biller>> GetBillersAsync(
+        string? status,
         CancellationToken cancellationToken = default);
 
     Task<Biller?> GetBillerAsync(

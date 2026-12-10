@@ -23,17 +23,9 @@ public sealed class BillerCatalogService : IBillerCatalogService
         string? status,
         CancellationToken cancellationToken = default)
     {
-        var billers = await _repository.GetBillersAsync(cancellationToken);
-        var query = billers.AsEnumerable();
+        var billers = await _repository.GetBillersAsync(status, cancellationToken);
 
-        if (!string.IsNullOrWhiteSpace(status))
-        {
-            var normalizedStatus = status.Trim();
-            query = query.Where(biller =>
-                string.Equals(biller.Status, normalizedStatus, StringComparison.OrdinalIgnoreCase));
-        }
-
-        return query.Select(ToDto).ToArray();
+        return billers.Select(ToDto).ToArray();
     }
 
     public async Task<BillerDto> GetBillerAsync(

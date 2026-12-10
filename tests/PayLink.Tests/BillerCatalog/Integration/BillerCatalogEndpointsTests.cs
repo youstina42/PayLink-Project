@@ -27,6 +27,33 @@ public sealed class BillerCatalogEndpointsTests
     }
 
     [Fact]
+    public async Task Get_billers_ignores_blank_status_and_returns_empty_for_unknown_status()
+    {
+        await using var host = await BillerCatalogTestHost.CreateAsync();
+        await host.AddBillerAsync("Zulu", "Active");
+        await host.AddBillerAsync("Alpha", "Active");
+        await host.AddBillerAsync("Inactive", "Inactive");
+
+        foreach (var query in new[] { "", "?status=", "?status=%20%20" })
+        {
+            using var response = await host.Client.GetAsync($"/api/billers{query}");
+            using var body = await ReadJsonAsync(response);
+
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            Assert.Equal(
+                ["Alpha", "Inactive", "Zulu"],
+                body.RootElement.EnumerateArray()
+                    .Select(item => item.GetProperty("name").GetString()));
+        }
+
+        using var invalidResponse = await host.Client.GetAsync("/api/billers?status=Unknown");
+        using var invalidBody = await ReadJsonAsync(invalidResponse);
+
+        Assert.Equal(HttpStatusCode.OK, invalidResponse.StatusCode);
+        Assert.Empty(invalidBody.RootElement.EnumerateArray());
+    }
+
+    [Fact]
     public async Task Get_biller_returns_the_biller_or_the_existing_not_found_response()
     {
         await using var host = await BillerCatalogTestHost.CreateAsync();

@@ -25,6 +25,51 @@ public sealed class BillerCatalogServiceTests
     }
 
     [Fact]
+    public async Task Get_billers_ignores_blank_status_and_returns_empty_for_unknown_status()
+    {
+        var repository = new FakeBillerCatalogRepository();
+        repository.Billers.AddRange(
+            CreateBiller("Zulu", "Active"),
+            CreateBiller("Alpha", "Active"),
+            CreateBiller("Inactive", "Inactive"));
+        var service = CreateService(repository);
+
+        foreach (var status in new string?[] { null, "", "   " })
+        {
+            var results = await service.GetBillersAsync(status);
+            Assert.Equal(["Alpha", "Inactive", "Zulu"], results.Select(biller => biller.Name));
+        }
+
+        Assert.Empty(await service.GetBillersAsync("Unknown"));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData(" active ")]
+    public async Task Get_billers_forwards_status_and_cancellation_token_without_filtering(
+        string? status)
+    {
+        var repository = new FakeBillerCatalogRepository
+        {
+            ApplyStatusFilter = false
+        };
+        repository.Billers.AddRange(
+            CreateBiller("Zulu", "Active"),
+            CreateBiller("Alpha", "Inactive"));
+        var service = CreateService(repository);
+        using var cancellationTokenSource = new CancellationTokenSource();
+        var cancellationToken = cancellationTokenSource.Token;
+
+        var result = await service.GetBillersAsync(status, cancellationToken);
+
+        Assert.Equal(status, repository.LastStatus);
+        Assert.Equal(cancellationToken, repository.LastCancellationToken);
+        Assert.Equal(["Alpha", "Zulu"], result.Select(biller => biller.Name));
+    }
+
+    [Fact]
     public async Task Get_biller_reports_the_existing_not_found_error()
     {
         var service = CreateService(new FakeBillerCatalogRepository());
@@ -989,10 +1034,33 @@ public sealed class BillerCatalogServiceTests
 
         public int SaveChangesCount { get; private set; }
 
+        public bool ApplyStatusFilter { get; set; } = true;
+
+        public string? LastStatus { get; private set; }
+
+        public CancellationToken LastCancellationToken { get; private set; }
+
         public Task<IReadOnlyList<Biller>> GetBillersAsync(
-            CancellationToken cancellationToken = default) =>
-            Task.FromResult<IReadOnlyList<Biller>>(
-                Billers.OrderBy(biller => biller.Name).ToArray());
+            string? status,
+            CancellationToken cancellationToken = default)
+        {
+            LastStatus = status;
+            LastCancellationToken = cancellationToken;
+
+            IEnumerable<Biller> billers = Billers;
+            if (ApplyStatusFilter && !string.IsNullOrWhiteSpace(status))
+            {
+                var normalizedStatus = status.Trim();
+                billers = billers.Where(biller =>
+                    string.Equals(
+                        biller.Status,
+                        normalizedStatus,
+                        StringComparison.OrdinalIgnoreCase));
+            }
+
+            return Task.FromResult<IReadOnlyList<Biller>>(
+                billers.OrderBy(biller => biller.Name).ToArray());
+        }
 
         public Task<Biller?> GetBillerAsync(
             Guid id,

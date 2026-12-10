@@ -14,11 +14,21 @@ public sealed class BillerCatalogRepository : IBillerCatalogRepository
     }
 
     public async Task<IReadOnlyList<Biller>> GetBillersAsync(
-        CancellationToken cancellationToken = default) =>
-        await _dbContext.Billers
-            .AsNoTracking()
+        string? status,
+        CancellationToken cancellationToken = default)
+    {
+        IQueryable<Biller> query = _dbContext.Billers.AsNoTracking();
+
+        if (!string.IsNullOrWhiteSpace(status))
+        {
+            var normalizedStatus = status.Trim().ToUpper();
+            query = query.Where(biller => biller.Status.ToUpper() == normalizedStatus);
+        }
+
+        return await query
             .OrderBy(biller => biller.Name)
             .ToListAsync(cancellationToken);
+    }
 
     public Task<Biller?> GetBillerAsync(
         Guid id,

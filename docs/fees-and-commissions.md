@@ -41,11 +41,13 @@ src/PayLink.Api/Modules/FeesAndCommissions/
 
 The implemented patterns are Strategy, repository abstraction, constructor dependency injection, and database-backed idempotency. A new strategy is selected through the strategy map; adding a rule type also requires its enum value, strategy implementation, DI registration, configuration tests, and persisted rule provisioning. No new production DbContext or external dependency was introduced.
 
+The detailed Strategy Pattern problem, RED-stage history, recorded prompt excerpts, review findings, examples, and test evidence are documented in [`person1-strategy-pattern.md`](./person1-strategy-pattern.md). Current versus proposed HTTP routes and their security prerequisites are documented in [`person1-api.md`](./person1-api.md) and [`person1-openapi.proposed.yaml`](./person1-openapi.proposed.yaml).
+
 ## Refactor notes
 
 Before refactoring, `FeesAndCommissionsService` mixed transaction orchestration, commission eligibility, commission persistence, duplicate-conflict recovery, and promotion selection in larger method bodies. Fee-rule audit snapshots repeated the same serialization shape, `TieredFeeStrategy.Calculate` parsed tiers once during validation and again during calculation, and the repository exposed an unused `SaveChangesAsync` method even though writes are committed through the shared transaction.
 
-The refactor keeps the same service and public contracts while extracting the commission transaction workflow, commission-recording step, unique-conflict recovery, and applicable-promotion lookup into focused private methods. It centralizes fee-rule snapshot serialization, validates/parses tier JSON once per calculation, and removes the unused repository save method. No fee formula, rounding policy, authorization rule, transaction boundary, persistence schema, or public behavior was intentionally changed.
+The refactor keeps the same service and public contracts while extracting the commission transaction workflow, commission-recording step, unique-conflict recovery, and applicable-promotion lookup into focused private methods. It centralizes fee-rule snapshot serialization and tier validation, and removes the unused repository save method. No fee formula, rounding policy, authorization rule, transaction boundary, persistence schema, or public behavior was intentionally changed. A small repeated-parse cost remains: the service calls `ValidateConfiguration` before `Calculate`, and `TieredFeeStrategy` parses the tier JSON in each call. This is a performance/maintainability observation, not a financial correctness defect.
 
 ## Fee rules and calculation
 

@@ -104,6 +104,8 @@ The existing [migration](../src/PayLink.Api/Migrations/20261208213040_AccountsAn
 
 The service validates an authenticated actor context, but the application currently has no configured authentication scheme or authorization middleware for this module. [`Program.cs`](../src/PayLink.Api/Program.cs) does not map AccountsAndWallet financial or administrative routes; only the existing health endpoint is mapped. Do not expose module operations as HTTP endpoints until the project’s authentication and authorization integration is established. The actor context alone is not proof of authorization when no trusted authentication provider is configured.
 
+Task 5’s service-to-HTTP mapping, proposed routes, and pending security decisions are documented in [`person1-api.md`](./person1-api.md); the machine-readable proposal is [`person1-openapi.proposed.yaml`](./person1-openapi.proposed.yaml). The Strategy Pattern explanation and source-history review are in [`person1-strategy-pattern.md`](./person1-strategy-pattern.md).
+
 ## Testing and coverage
 
 Run the suite and collect Cobertura coverage with:

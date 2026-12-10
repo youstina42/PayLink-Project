@@ -4,13 +4,21 @@ namespace PayLink.Api.Modules.Payments.Application.DTOs;
 /// A request from a customer (or API client) to start a payment.
 /// The <see cref="IdempotencyKey"/> identifies the logical request: sending the
 /// same key again must return the original result instead of charging twice.
+///
+/// A payment is either inquiry based (bill payments) or direct (for example a
+/// mobile top-up). When <see cref="InquiryId"/> is supplied, the biller inputs are
+/// read from the persisted inquiry; <see cref="BillerInputs"/> then only has to
+/// confirm them. For direct payments <see cref="BillerInputs"/> carries the inputs
+/// (for example a phone number) and is what makes the request identity unique.
 /// </summary>
 public sealed record CreatePaymentRequest(
     Guid CustomerId,
     Guid ServiceId,
     decimal Amount,
     string IdempotencyKey,
-    Guid? AgentId = null);
+    Guid? AgentId = null,
+    Guid? InquiryId = null,
+    IReadOnlyDictionary<string, string>? BillerInputs = null);
 
 /// <summary>
 /// The immutable result of a payment request as returned to the caller.

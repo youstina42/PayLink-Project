@@ -1,3 +1,5 @@
+using PayLink.Api.Modules.Payments.Domain;
+
 namespace PayLink.Api.Data;
 
 // 1. USERS
@@ -171,6 +173,34 @@ public class Payment
     public decimal MaxAmountSnapshot { get; set; }
     public DateTime CreatedAt { get; set; }
     public DateTime UpdatedAt { get; set; }
+
+    /// <summary>
+    /// Returns whether the payment may move from its current state to
+    /// <paramref name="next"/>.
+    /// </summary>
+    public bool CanTransitionTo(PaymentState next) => false;
+
+    /// <summary>
+    /// Moves the payment to <paramref name="next"/> when the transition is
+    /// allowed; otherwise throws <see cref="InvalidPaymentStateTransitionException"/>
+    /// and leaves the current state unchanged.
+    /// </summary>
+    public void TransitionTo(PaymentState next)
+    {
+        // RED: the transition rules are implemented in GREEN.
+    }
+
+    /// <summary>Marks a timed-out payment as Unknown.</summary>
+    public void MarkUnknown() => TransitionTo(PaymentState.Unknown);
+
+    /// <summary>Completes a payment after the biller confirms success.</summary>
+    public void Complete() => TransitionTo(PaymentState.Completed);
+
+    /// <summary>Fails a payment after the biller refuses it or reconciliation proves failure.</summary>
+    public void Fail(string reason) => TransitionTo(PaymentState.Failed);
+
+    /// <summary>Refunds a failed payment after its held funds are released.</summary>
+    public void Refund() => TransitionTo(PaymentState.Refunded);
 }
 
 public class AgentCommission

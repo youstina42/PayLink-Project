@@ -8,12 +8,12 @@ namespace PayLink.Api.Modules.Payments.Domain;
 /// </summary>
 public static class PaymentStates
 {
-    public const string Initiated = "Initiated";
-    public const string FundsHeld = "FundsHeld";
-    public const string SentToBiller = "SentToBiller";
-    public const string Completed = "Completed";
-    public const string Rejected = "Rejected";
-    public const string Failed = "Failed";
-    public const string Unknown = "Unknown";
-    public const string Refunded = "Refunded";
+    public const string Initiated = nameof(PaymentState.Initiated);
+    public const string FundsHeld = nameof(PaymentState.FundsHeld);
+    public const string SentToBiller = nameof(PaymentState.SentToBiller);
+    public const string Completed = nameof(PaymentState.Completed);
+    public const string Rejected = nameof(PaymentState.Rejected);
+    public const string Failed = nameof(PaymentState.Failed);
+    public const string Unknown = nameof(PaymentState.Unknown);
+    public const string Refunded = nameof(PaymentState.Refunded);
 }

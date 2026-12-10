@@ -10,6 +10,12 @@ using PayLink.Api.Modules.FeesAndCommissions.Application.Services;
 using PayLink.Api.Modules.FeesAndCommissions.Domain;
 using PayLink.Api.Modules.FeesAndCommissions.Infrastructure.Persistence;
 
+using PayLink.Api.Modules.Notifications.Application.Interfaces;
+using PayLink.Api.Modules.Notifications.Application.Services;
+using PayLink.Api.Modules.Notifications.Infrastructure.Providers;
+using PayLink.Api.Modules.Notifications.Infrastructure.Background;
+using PayLink.Api.Modules.Notifications.Application.DTOs;
+
 var builder = WebApplication.CreateBuilder(args);
 
 builder.Services.AddDbContext<PayLinkDbContext>(options =>
@@ -21,6 +27,14 @@ builder.Services.AddHttpContextAccessor();
 builder.Services.AddScoped<IAccountsAndWalletActorContext, HttpAccountsAndWalletActorContext>();
 builder.Services.AddScoped<IFeesAndCommissionsRepository, EfFeesAndCommissionsRepository>();
 builder.Services.AddScoped<IFeesAndCommissionsService, FeesAndCommissionsService>();
+
+// Notifications
+builder.Services.AddScoped<INotificationService, NotificationService>();
+builder.Services.AddScoped<INotificationSender, SmsNotificationSender>();
+builder.Services.AddScoped<INotificationSender, EmailNotificationSender>();
+builder.Services.AddScoped<INotificationSender, PushNotificationSender>();
+builder.Services.AddHostedService<NotificationWorker>();
+
 builder.Services.AddScoped<IFeeCalculationStrategy, FixedFeeStrategy>();
 builder.Services.AddScoped<IFeeCalculationStrategy, PercentageFeeStrategy>();
 builder.Services.AddScoped<IFeeCalculationStrategy, TieredFeeStrategy>();
@@ -54,5 +68,62 @@ app.MapGet("/health", async (PayLinkDbContext dbContext) =>
         return Results.StatusCode(503);
     }
 });
+
+// Create notification
+app.MapPost("/api/notifications",
+    async (
+        CreateNotificationRequest request,
+        INotificationService service,
+        CancellationToken cancellationToken) =>
+    {
+        try
+        {
+            var result = await service.CreateAsync(
+                request,
+                cancellationToken);
+
+            return Results.Created(
+                $"/api/notifications/{result.Id}",
+                result);
+        }
+        catch (ArgumentException exception)
+        {
+            return Results.BadRequest(new { error = exception.Message });
+        }
+        catch (InvalidOperationException exception)
+        {
+            return Results.BadRequest(new { error = exception.Message });
+        }
+    });
+
+// Get notification by ID
+app.MapGet("/api/notifications/{id:guid}",
+    async (
+        Guid id,
+        INotificationService service,
+        CancellationToken cancellationToken) =>
+    {
+        var result = await service.GetByIdAsync(
+            id,
+            cancellationToken);
+
+        return result == null
+            ? Results.NotFound()
+            : Results.Ok(result);
+    });
+
+// Get customer notifications
+app.MapGet("/api/notifications/customer/{customerId:guid}",
+    async (
+        Guid customerId,
+        INotificationService service,
+        CancellationToken cancellationToken) =>
+    {
+        var result = await service.GetByCustomerAsync(
+            customerId,
+            cancellationToken);
+
+        return Results.Ok(result);
+    });
 
 app.Run();

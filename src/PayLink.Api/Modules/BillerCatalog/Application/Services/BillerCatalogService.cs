@@ -564,7 +564,7 @@ public sealed class BillerCatalogService : IBillerCatalogService
         }
     }
 
-    private static void ValidateRequiredFieldValues(string label, string type, string validationRule)
+    private void ValidateRequiredFieldValues(string label, string type, string validationRule)
     {
         if (string.IsNullOrWhiteSpace(label) ||
             string.IsNullOrWhiteSpace(type) ||
@@ -572,6 +572,8 @@ public sealed class BillerCatalogService : IBillerCatalogService
         {
             throw Validation("Label, Type, and ValidationRule are required.");
         }
+
+        _customerInputValidator.ValidateRule(validationRule);
     }
 
     private static BillerDto ToDto(Biller biller) =>

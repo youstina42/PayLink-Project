@@ -632,6 +632,46 @@ public sealed class BillerCatalogServiceTests
     }
 
     [Fact]
+    public async Task Create_and_update_required_field_reject_malformed_validation_rules()
+    {
+        var repository = new FakeBillerCatalogRepository();
+        var biller = CreateBiller("Utility");
+        var serviceEntity = CreateServiceEntity(biller.Id, "Electricity");
+        var existingField = CreateRequiredField(serviceEntity.Id, "Account");
+        repository.Billers.Add(biller);
+        repository.Services.Add(serviceEntity);
+        repository.RequiredFields.Add(existingField);
+        var service = CreateService(repository);
+
+        await AssertFailureAsync(
+            () => service.CreateRequiredFieldAsync(
+                biller.Id,
+                serviceEntity.Id,
+                new CreateRequiredFieldRequest
+                {
+                    Label = "Customer number",
+                    Type = "Number",
+                    ValidationRule = "exactly 2147483648 digits"
+                }),
+            BillerCatalogErrorKind.Validation,
+            "ValidationRule contains an unsupported or malformed rule.");
+
+        await AssertFailureAsync(
+            () => service.UpdateRequiredFieldAsync(
+                biller.Id,
+                serviceEntity.Id,
+                existingField.Id,
+                new UpdateRequiredFieldRequest
+                {
+                    Label = "Account",
+                    Type = "Text",
+                    ValidationRule = "minimum length -1"
+                }),
+            BillerCatalogErrorKind.Validation,
+            "ValidationRule contains an unsupported or malformed rule.");
+    }
+
+    [Fact]
     public async Task Get_required_fields_scopes_the_service_to_the_biller()
     {
         var repository = new FakeBillerCatalogRepository();

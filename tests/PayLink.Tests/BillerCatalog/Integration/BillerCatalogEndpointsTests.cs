@@ -302,6 +302,59 @@ public sealed class BillerCatalogEndpointsTests
     }
 
     [Fact]
+    public async Task Required_field_rules_return_controlled_errors_when_malformed_or_out_of_range()
+    {
+        await using var host = await BillerCatalogTestHost.CreateAsync();
+        var biller = await host.AddBillerAsync();
+        var service = await host.AddServiceAsync(biller.Id);
+        var requiredFieldsPath = $"/api/billers/{biller.Id}/services/{service.Id}/required-fields";
+
+        using var createResponse = await host.Client.PostAsJsonAsync(
+            requiredFieldsPath,
+            new
+            {
+                label = "Account",
+                type = "Number",
+                validationRule = "exactly 2147483648 digits"
+            });
+        using var createBody = await ReadJsonAsync(createResponse);
+        Assert.Equal(HttpStatusCode.BadRequest, createResponse.StatusCode);
+        Assert.Equal(
+            "ValidationRule contains an unsupported or malformed rule.",
+            createBody.RootElement.GetProperty("message").GetString());
+
+        var validField = await host.AddRequiredFieldAsync(
+            service.Id,
+            label: "Secondary account",
+            validationRule: "Required");
+        using var updateResponse = await host.Client.PutAsJsonAsync(
+            $"{requiredFieldsPath}/{validField.Id}",
+            new
+            {
+                label = validField.Label,
+                type = validField.Type,
+                validationRule = "exactly 2147483648 digits"
+            });
+        using var updateBody = await ReadJsonAsync(updateResponse);
+        Assert.Equal(HttpStatusCode.BadRequest, updateResponse.StatusCode);
+        Assert.Equal(
+            "ValidationRule contains an unsupported or malformed rule.",
+            updateBody.RootElement.GetProperty("message").GetString());
+
+        var field = await host.AddRequiredFieldAsync(
+            service.Id,
+            validationRule: "maximum length 999999999999999999999");
+        using var validationResponse = await host.Client.PostAsJsonAsync(
+            $"/api/billers/{biller.Id}/services/{service.Id}/validate-input",
+            new { customerInputs = new Dictionary<string, string> { [field.Label] = "1234" } });
+        using var validationBody = await ReadJsonAsync(validationResponse);
+        Assert.Equal(HttpStatusCode.BadRequest, validationResponse.StatusCode);
+        Assert.Equal(
+            "ValidationRule contains an unsupported or malformed rule.",
+            validationBody.RootElement.GetProperty("message").GetString());
+    }
+
+    [Fact]
     public async Task Get_required_fields_returns_fields_and_checks_service_parent()
     {
         await using var host = await BillerCatalogTestHost.CreateAsync();

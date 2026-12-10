@@ -76,6 +76,36 @@ public sealed class AccountsAndWalletServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task Verification_upgrade_rejects_an_unsupported_existing_level()
+    {
+        var customer = await CreateCustomerAsync();
+        var support = await CreateSupportActorAsync();
+        var persistedCustomer = await _dbContext.Customers
+            .SingleAsync(item => item.UserId == customer.UserId);
+        persistedCustomer.VerificationLevel = "Unrecognized";
+        await _dbContext.SaveChangesAsync();
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            _service.UpgradeVerificationAsync(
+                new UpgradeVerificationRequest(customer.UserId, support, "Verification review")));
+
+        Assert.Equal("Unrecognized", persistedCustomer.VerificationLevel);
+    }
+
+    [Fact]
+    public async Task Customer_cannot_upgrade_their_own_verification_level()
+    {
+        var customer = await CreateCustomerAsync();
+
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+            _service.UpgradeVerificationAsync(
+                new UpgradeVerificationRequest(customer.UserId, customer.UserId, "Self-upgrade")));
+
+        Assert.Equal("Basic", (await _dbContext.Customers
+            .SingleAsync(item => item.UserId == customer.UserId)).VerificationLevel);
+    }
+
+    [Fact]
     public async Task Account_can_be_blocked_and_unblocked_with_a_reason()
     {
         var customer = await CreateCustomerAsync();
@@ -278,6 +308,18 @@ public sealed class AccountsAndWalletServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task Payment_validation_accepts_exact_single_payment_limit_boundaries()
+    {
+        var customer = await CreateCustomerAsync();
+        var support = await CreateSupportActorAsync();
+        await _service.UpgradeVerificationAsync(
+            new UpgradeVerificationRequest(customer.UserId, support, "Verification approved"));
+
+        await _service.ValidatePaymentAsync(new PaymentLimitCheckRequest(customer.UserId, 5m));
+        await _service.ValidatePaymentAsync(new PaymentLimitCheckRequest(customer.UserId, 10000m));
+    }
+
+    [Fact]
     public async Task Verified_accounts_use_the_verified_daily_limit()
     {
         var customer = await CreateCustomerAsync();
@@ -414,8 +456,19 @@ public sealed class AccountsAndWalletServiceTests : IDisposable
             hold.Id, support, "Confirmed failure");
         var repeatedRelease = await _service.ReleaseFundsAsync(
             hold.Id, support, "Duplicate callback");
+        var balance = await _service.GetWalletBalanceAsync(customer.UserId);
+        var releaseEntries = await _dbContext.LedgerEntries
+            .Where(item => item.Type == "RELEASE" && item.HoldId == hold.Id)
+            .ToListAsync();
 
         Assert.Equal(firstRelease.Id, repeatedRelease.Id);
+        Assert.Equal(50m, balance.AvailableBalance);
+        Assert.Equal(0m, balance.HeldBalance);
+        var releaseEntry = Assert.Single(releaseEntries);
+        Assert.Equal(payment.Id, releaseEntry.PaymentId);
+        Assert.Equal(customer.WalletId, releaseEntry.WalletId);
+        Assert.Equal(hold.Id, releaseEntry.HoldId);
+        Assert.Equal(20m, releaseEntry.Amount);
     }
 
     [Fact]
@@ -429,19 +482,43 @@ public sealed class AccountsAndWalletServiceTests : IDisposable
             _dbContext, customer.WalletId, payment.Id, 20m);
 
         var movement = await _service.CaptureFundsAsync(hold.Id, support, "Payment completed");
+        var repeatedMovement = await _service.CaptureFundsAsync(hold.Id, support, "Repeated completion");
+        var balance = await _service.GetWalletBalanceAsync(customer.UserId);
+        var captureEntries = await _dbContext.LedgerEntries
+            .Where(item => item.Type == "CAPTURE" && item.HoldId == hold.Id)
+            .ToListAsync();
 
         Assert.Equal(LedgerEntryType.Capture, movement.Type);
+        Assert.Equal(movement.Id, repeatedMovement.Id);
+        Assert.Equal(30m, balance.AvailableBalance);
+        Assert.Equal(0m, balance.HeldBalance);
+        var captureEntry = Assert.Single(captureEntries);
+        Assert.Equal(payment.Id, captureEntry.PaymentId);
+        Assert.Equal(customer.WalletId, captureEntry.WalletId);
+        Assert.Equal(hold.Id, captureEntry.HoldId);
+        Assert.Equal(20m, captureEntry.Amount);
     }
 
     [Fact]
     public async Task Simulated_card_top_up_credits_an_existing_wallet()
     {
         var customer = await CreateCustomerAsync();
+        var request = TopUpRequest(customer.UserId, 500m);
 
-        var result = await _service.TopUpByCardAsync(TopUpRequest(customer.UserId, 500m));
+        var result = await _service.TopUpByCardAsync(request);
+        var topUp = await _dbContext.TopUps.SingleAsync(item => item.Id == request.OperationId);
+        var ledgerEntry = await _dbContext.LedgerEntries
+            .SingleAsync(item => item.Id == request.OperationId);
+        var balance = await _service.GetWalletBalanceAsync(customer.UserId);
 
         Assert.Equal(LedgerEntryType.Credit, result.Type);
         Assert.Equal(500m, result.Amount);
+        Assert.Equal(customer.WalletId, topUp.WalletId);
+        Assert.Equal(ledgerEntry.Id, topUp.LedgerEntryId);
+        Assert.Equal(customer.WalletId, ledgerEntry.WalletId);
+        Assert.Equal(500m, ledgerEntry.Amount);
+        Assert.Equal(500m, balance.AvailableBalance);
+        Assert.Equal(0m, balance.HeldBalance);
     }
 
     [Fact]
@@ -454,9 +531,57 @@ public sealed class AccountsAndWalletServiceTests : IDisposable
             customer.UserId, agent.UserId, 200m, "EGP", "Cash received", Guid.NewGuid());
 
         var result = await _service.TopUpByAgentCashAsync(request);
+        var topUp = await _dbContext.TopUps.SingleAsync(item => item.Id == request.OperationId);
+        var ledgerEntry = await _dbContext.LedgerEntries
+            .SingleAsync(item => item.Id == request.OperationId);
+        _actorContext.Authenticate(customer.UserId, "Customer");
+        var balance = await _service.GetWalletBalanceAsync(customer.UserId);
 
         Assert.Equal(LedgerEntryType.Credit, result.Type);
         Assert.Equal(200m, result.Amount);
+        Assert.Equal(customer.WalletId, topUp.WalletId);
+        Assert.Equal(agent.UserId, topUp.AgentId);
+        Assert.Equal(ledgerEntry.Id, topUp.LedgerEntryId);
+        Assert.Equal(customer.WalletId, ledgerEntry.WalletId);
+        Assert.Equal(200m, ledgerEntry.Amount);
+        Assert.Equal(200m, balance.AvailableBalance);
+        Assert.Equal(0m, balance.HeldBalance);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public async Task Card_top_up_rejects_non_positive_amounts(decimal amount)
+    {
+        var customer = await CreateCustomerAsync();
+
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
+            _service.TopUpByCardAsync(TopUpRequest(customer.UserId, amount)));
+
+        Assert.Empty(await _dbContext.TopUps.ToListAsync());
+        Assert.Empty(await _dbContext.LedgerEntries.ToListAsync());
+    }
+
+    [Fact]
+    public async Task Repeating_a_card_top_up_operation_does_not_duplicate_financial_movements()
+    {
+        var customer = await CreateCustomerAsync();
+        var request = TopUpRequest(customer.UserId, 75m);
+
+        var first = await _service.TopUpByCardAsync(request);
+        var repeated = await _service.TopUpByCardAsync(request);
+
+        Assert.Equal(first.Id, repeated.Id);
+        Assert.Single(await _dbContext.TopUps
+            .Where(item => item.Id == request.OperationId)
+            .ToListAsync());
+        Assert.Single(await _dbContext.LedgerEntries
+            .Where(item => item.Id == request.OperationId && item.Type == "CREDIT")
+            .ToListAsync());
+        Assert.Equal(75m, (await _service.GetWalletBalanceAsync(customer.UserId)).AvailableBalance);
+
+        await Assert.ThrowsAsync<IdempotencyConflictException>(() =>
+            _service.TopUpByCardAsync(request with { Amount = 76m }));
     }
 
     [Fact]
@@ -518,11 +643,18 @@ public sealed class AccountsAndWalletServiceTests : IDisposable
 
         var refund = await _service.ApproveRefundAsync(command);
         var audit = await _service.GetAuditTrailAsync(refund.RefundRequestId);
+        var balance = await _service.GetWalletBalanceAsync(customer.UserId);
+        var refundEntry = await _dbContext.LedgerEntries
+            .SingleAsync(item => item.Type == "REFUND" && item.PaymentId == payment.Id);
 
         Assert.Equal(RefundStatus.Approved, refund.Status);
         Assert.Equal(command.ApproverUserId, refund.ApprovedBy);
         Assert.Contains(audit, entry => entry.ActorUserId == command.ApproverUserId);
-        Assert.Equal(40m, (await _service.GetWalletBalanceAsync(customer.UserId)).AvailableBalance);
+        Assert.Equal(40m, balance.AvailableBalance);
+        Assert.Equal(0m, balance.HeldBalance);
+        Assert.Equal(customer.WalletId, refundEntry.WalletId);
+        Assert.Equal(payment.Id, refundEntry.PaymentId);
+        Assert.Equal(40m, refundEntry.Amount);
     }
 
     [Fact]

@@ -112,17 +112,47 @@ Run the suite and collect Cobertura coverage with:
 dotnet test PayLink.sln --collect:"XPlat Code Coverage"
 ```
 
-Service tests in [`AccountsAndWalletServiceTests.cs`](../tests/PayLink.Tests/AccountsAndWalletServiceTests.cs) use isolated in-memory test data and test actor contexts. Three SQL Server integration tests in [`AccountsAndWalletSqlServerIntegrationTests.cs`](../tests/PayLink.Tests/AccountsAndWalletSqlServerIntegrationTests.cs) cover registration/wallet creation, ledger-derived balances, and concurrent holds through independent `PayLinkDbContext` instances. To run them, set `PAYLINK_TEST_SQLSERVER` in the test process to a SQL Server connection string for an account permitted to create and drop uniquely named test databases. Do not use the development database. If this variable is absent, those integration tests are skipped; no credential value is required in source control or documentation.
+Service tests in [`AccountsAndWalletServiceTests.cs`](../tests/PayLink.Tests/AccountsAndWalletServiceTests.cs) use isolated in-memory data. SQL Server integration tests use the shared isolated database fixture, separate `PayLinkDbContext` instances for concurrent operations, and a connection supplied through `PAYLINK_TEST_SQLSERVER`. They create and clean up uniquely named test databases, not `PayLinkDB`. If the variable is absent, the SQL integration tests are skipped.
 
-The prior AccountsAndWallet coverage run recorded **41 total, 38 passed, 0 failed, and 3 skipped**. The three SQL Server tests were skipped because `PAYLINK_TEST_SQLSERVER` was unavailable. That run's Cobertura report recorded:
+### Task 4 requirement-to-test coverage
 
-- Overall instrumented production source (`PayLink.Api`): **24.63%** (1,215/4,933 lines).
-- AccountsAndWallet module: **79.10%** (848/1,072 unique source lines).
-- AccountsAndWallet `Domain` folder: **71.43%** (10/14 lines).
+| Task 4 requirement | Existing or strengthened coverage |
+|---|---|
+| 1. Customer registration | `Registration_creates_a_basic_customer_and_wallet`, invalid details/currency and reused registration-operation tests in [`AccountsAndWalletServiceTests.cs`](../tests/PayLink.Tests/AccountsAndWalletServiceTests.cs); SQL persistence and automatic wallet creation in `Registration_persists_customer_account_and_automatic_wallet` in [`AccountsAndWalletSqlServerIntegrationTests.cs`](../tests/PayLink.Tests/AccountsAndWalletSqlServerIntegrationTests.cs). |
+| 2. Verification levels and limits | Basic-to-Verified, invalid stored verification level, unauthorized self-upgrade, exact 5/10,000 EGP single-payment boundaries, over-limit rejection and Basic/Verified daily limits are covered in [`AccountsAndWalletServiceTests.cs`](../tests/PayLink.Tests/AccountsAndWalletServiceTests.cs). |
+| 3. Wallet balance calculations | Ledger-derived available/held balances and commission credits are covered in [`AccountsAndWalletServiceTests.cs`](../tests/PayLink.Tests/AccountsAndWalletServiceTests.cs) and persisted-ledger balance calculation in [`AccountsAndWalletSqlServerIntegrationTests.cs`](../tests/PayLink.Tests/AccountsAndWalletSqlServerIntegrationTests.cs). Release, capture and refund balance results are also asserted. |
+| 4. Ledger entries | Credit payment/operation associations, audit/history, release/capture payment-wallet-hold-amount associations, duplicate release/capture prevention, top-up associations, and refund associations are asserted in [`AccountsAndWalletServiceTests.cs`](../tests/PayLink.Tests/AccountsAndWalletServiceTests.cs). |
+| 5. Top-ups | Card and agent-cash top-ups assert persisted `TopUp`/ledger association and resulting balance. Card top-up invalid amounts and repeated-operation protection are covered; unsupported agent-cash currency is also tested in [`AccountsAndWalletServiceTests.cs`](../tests/PayLink.Tests/AccountsAndWalletServiceTests.cs). |
+| 6. Holding and releasing money | Hold balance movement, insufficient funds, duplicate holds, confirmed-failure release, Unknown outcome handling, duplicate release, and capture are covered in [`AccountsAndWalletServiceTests.cs`](../tests/PayLink.Tests/AccountsAndWalletServiceTests.cs); SQL concurrent holds use independent contexts in [`AccountsAndWalletSqlServerIntegrationTests.cs`](../tests/PayLink.Tests/AccountsAndWalletSqlServerIntegrationTests.cs). |
+| 7. Preventing negative balances | Insufficient-funds rejection and concurrent wallet holds verify the balance remains nonnegative in [`AccountsAndWalletServiceTests.cs`](../tests/PayLink.Tests/AccountsAndWalletServiceTests.cs) and [`AccountsAndWalletSqlServerIntegrationTests.cs`](../tests/PayLink.Tests/AccountsAndWalletSqlServerIntegrationTests.cs). Hard Case 4 adds the payment-request composition case below. |
+| 8. Fee calculations | Fixed, percentage/minimum, rounding, tier boundaries, invalid amounts/configurations and persisted rule updates are covered in [`FeesAndCommissionsServiceTests.cs`](../tests/PayLink.Tests/FeesAndCommissionsServiceTests.cs). |
+| 9. Promotions | Applicable, expired/future, other-biller, inclusive-boundary and ambiguous-promotion cases are covered in [`FeesAndCommissionsServiceTests.cs`](../tests/PayLink.Tests/FeesAndCommissionsServiceTests.cs). |
+| 10. Agent commissions | Eligibility, 40% calculation, persisted amount, correct wallet/ledger/audit, zero fees, duplicate processing and original-fee use are covered in [`FeesAndCommissionsServiceTests.cs`](../tests/PayLink.Tests/FeesAndCommissionsServiceTests.cs); SQL independent-context concurrency is covered in [`FeesAndCommissionsSqlServerIntegrationTests.cs`](../tests/PayLink.Tests/FeesAndCommissionsSqlServerIntegrationTests.cs). |
+| 11. Hard Case 4 | `Two_distinct_concurrent_payments_cannot_reserve_more_than_the_wallet_balance` in [`HardCase4SqlServerIntegrationTests.cs`](../tests/PayLink.Tests/HardCase4SqlServerIntegrationTests.cs) verifies competing distinct payment requests against the real SQL Server wallet implementation. See the limitations below. |
 
-The project’s NFR-06 target is at least 70% line coverage for domain logic measured in CI. Most executable AccountsAndWallet business rules are in `AccountsAndWalletService` in the Application layer. The figures above are historical: coverage was not recollected after adding commission ledger balance handling, so they do not establish current branch coverage or current NFR-06 compliance. CI currently does not collect coverage or enforce the threshold.
+### Hard Case 4 — concurrent payment reservations
 
-The latest full solution validation after commission ledger integration recorded **89 total, 84 passed, 0 failed, and 5 skipped**. Three skipped tests belong to AccountsAndWallet SQL Server integration; the remaining two belong to FeesAndCommissions. All were skipped because `PAYLINK_TEST_SQLSERVER` was unset, so the latest run does not verify SQL Server locking or migration behavior.
+The verified SQL Server scenario begins with 100 EGP and concurrently sends two 80 EGP payment requests with different idempotency keys and payment IDs, each using an independent `PayLinkDbContext`. A bounded synchronization gate aligns the attempts. The test uses the real Accounts and Wallet service and EF repository; it verifies exactly one successful reservation, one `InsufficientFundsException`, 20 EGP available, 80 EGP held, and exactly one active hold. It checks the winning hold’s payment/wallet association and its matching ledger entry, and verifies there is no duplicate movement or hold/ledger entry for the losing payment.
+
+The test uses a **test-only payment execution pipeline** to connect `PaymentProcessingService` to the real wallet operation. It verifies wallet reservation concurrency, not complete production payment orchestration, and does not fabricate or assert a persisted rejected-payment state. Production pipeline integration and insufficient-funds rejection/state handling remain Person 3’s responsibility.
+
+### Final Task 4 verification and coverage
+
+The final independent execution used real SQL Server and XPlat Code Coverage: **116 total, 116 passed, 0 failed, 0 skipped**. The solution build succeeded. The individual Hard Case 4 execution reported **1 passed, 0 failed, 0 skipped**.
+
+| Scope | Line coverage |
+|---|---:|
+| Accounts and Wallet Domain | 71.43% (10/14 lines) |
+| Accounts and Wallet module | 83.21% (892/1,072 lines) |
+| Fees and Commissions Domain | 80.58% (112/139 lines) |
+| Fees and Commissions module | 83.69% (513/613 lines) |
+| Overall instrumented application | 89.75% |
+
+Overall instrumented application branch coverage was **55.53%**. Both assigned module domains exceed the 70% line-coverage target. These module-specific measurements do **not** establish project-wide domain coverage compliance.
+
+The shared GitHub Actions workflow does not currently configure `PAYLINK_TEST_SQLSERVER`; local SQL Server integration tests passed in the independent verification, but their execution in shared CI is not guaranteed. CI does not currently collect coverage or enforce the domain threshold.
+
+Historical results retained for context: the earlier AccountsAndWallet run recorded 41 total, 38 passed, 0 failed and 3 skipped. Its Cobertura snapshot reported 24.63% overall instrumented `PayLink.Api` line coverage (1,215/4,933), 79.10% AccountsAndWallet module line coverage (848/1,072), and 71.43% Domain line coverage (10/14). A later pre-Task-4 full solution run recorded 89 total, 84 passed, 0 failed and 5 skipped (three AccountsAndWallet and two Fees and Commissions SQL Server tests). These historical results are superseded by the final Task 4 results above.
 
 ## Known limitations and integration blockers
 
@@ -130,5 +160,5 @@ The latest full solution validation after commission ledger integration recorded
 - Registration idempotency does not guarantee unique customer identity; the existing schema has no unique email/phone identity.
 - Refunds are full-payment only; partial refunds are unsupported.
 - US-46 automated velocity checks and temporary blocking require the separate Fraud Checks integration.
-- SQL Server locking and migration behavior were not exercised in the latest run because external test connection configuration was unavailable.
+- Shared CI does not configure the SQL Server test connection; integration-test execution is therefore not guaranteed there, although the final independent local SQL Server run passed.
 - Daily limits use the calendar-day interval derived from `AtUtc` (defaulting to UTC now); the requirements do not specify a different timezone.

@@ -74,7 +74,7 @@ The `AGENT_COMMISSIONS` row is keyed by `PaymentId`, providing a database-enforc
 
 The shared AccountsAndWallet ledger type and balance aggregation recognize `COMMISSION` as a positive available-balance movement; commission entries also appear in wallet transaction history.
 
-The service uses the shared AccountsAndWallet repository transaction, SQL Server serializable transaction, and wallet row lock (`UPDLOCK, ROWLOCK`). Database uniqueness and transaction retry handling protect against simultaneous processing across independent DbContexts/application instances. Those SQL Server guarantees were not exercised in the latest local test run because the required external test configuration was unavailable.
+The service uses the shared AccountsAndWallet repository transaction, SQL Server serializable transaction, and wallet row lock (`UPDLOCK, ROWLOCK`). Database uniqueness and transaction retry handling protect against simultaneous processing across independent DbContexts/application instances. The final independent SQL Server test execution passed; shared GitHub CI does not currently configure `PAYLINK_TEST_SQLSERVER`, so those database guarantees are not verified in every CI run.
 
 ## Requirements mapping
 
@@ -98,22 +98,30 @@ The migration previously selected unqualified `[Id]` from a join of `PAYMENTS` a
 
 The migration preflight now also rejects every `COMMISSION` ledger row without a non-null, valid associated payment; the association check uses a left join and no longer filters null `PaymentId` values out. It separately rejects negative persisted `Payment.Fee` or `Payment.CommissionAmount` values and negative `COMMISSION` ledger amounts, with SQL errors 51004 and 51005. The association failure uses error 51003. These guards run before schema changes and do not silently delete or normalize historical financial records. The checks use `< 0`, so legitimate zero-fee payments and zero commission values remain valid. Existing consistency checks and the valid commission backfill are retained. Because this migration is unreleased and has not been applied to the development database, correcting it in place is appropriate; no earlier migration was changed.
 
-Regression tests cover an unassociated commission ledger row, each of the three negative amount sources, successful backfill of valid historical agent commission data, and successful migration of a zero-fee agent payment. Failure cases assert that the migration remains unapplied and the seeded financial values remain unchanged. Successful cases assert that the migration applies and the marker backfill is correct (or absent for a zero-fee payment with no commission ledger movement). The final verified run reported **95 total, 95 passed, 0 failed, and 0 skipped**, including all SQL Server integration tests.
+Regression tests cover an unassociated commission ledger row, each of the three negative amount sources, successful backfill of valid historical agent commission data, and successful migration of a zero-fee agent payment. Failure cases assert that the migration remains unapplied and the seeded financial values remain unchanged. Successful cases assert that the migration applies and the marker backfill is correct (or absent for a zero-fee payment with no commission ledger movement).
 
-The API image was rebuilt successfully, the SQL Server container was healthy, and the API container started successfully during final verification.
+The final independent Task 4 verification reported **116 total, 116 passed, 0 failed, and 0 skipped**, including all SQL Server integration tests. The solution build succeeded. The run also included [`HardCase4SqlServerIntegrationTests.cs`](../tests/PayLink.Tests/HardCase4SqlServerIntegrationTests.cs), whose test-only pipeline invokes the real wallet service/repository to validate concurrent reservations; it does not establish full production payment orchestration or persisted rejected-payment state. The API image rebuild, healthy SQL Server container, and successful API container startup were verified during the earlier 95-test verification.
 
 ## Coverage
 
-Coverage was collected with `dotnet test PayLink.sln --collect:"XPlat Code Coverage"` and read from the generated Cobertura report. The report attributes C# generated state-machine lines to their source class; namespace totals below aggregate the reported class line/branch counters.
+Coverage was collected with `dotnet test PayLink.sln --collect:"XPlat Code Coverage"` and read from the generated Cobertura report. The final Task 4 coverage values supplied after independent SQL Server verification are:
 
 | Scope | Line coverage | Branch coverage |
 |---|---:|---:|
 | FeesAndCommissions Domain | 80.58% (112/139) | 70.83% (34/48) |
+| Entire FeesAndCommissions module | 83.69% (513/613) | Not supplied for this final run |
+| Overall instrumented application | 89.75% | 55.53% |
+
+The FeesAndCommissions Domain line coverage was **80.58%**, exceeding the 70% module-domain target. Accounts and Wallet Domain coverage was also above that target at 71.43% (10/14 lines). These module-specific results do not establish project-wide domain coverage compliance. Overall instrumented application coverage is reported separately and is not represented by module coverage. For historical context, the earlier 95-test coverage snapshot reported:
+
+| Historical scope (95-test run) | Line coverage | Branch coverage |
+|---|---:|---:|
+| FeesAndCommissions Domain | 80.58% | 70.83% |
 | FeesAndCommissions Application | 84.40% | 63.24% |
 | Entire FeesAndCommissions module | 83.69% | 65.22% |
 | Overall instrumented `PayLink.Api` | 92.76% | 59.22% |
 
-The FeesAndCommissions Domain line coverage was **80.58%**. This module-specific result does not establish project-wide domain coverage compliance. Overall instrumented application coverage is reported separately and is not represented by module coverage.
+These earlier scope measurements are not presented as final Task 4 coverage because corresponding final-run values were not supplied.
 
 ## Limitations and integration blockers
 
@@ -122,4 +130,4 @@ The FeesAndCommissions Domain line coverage was **80.58%**. This module-specific
 - The commission operation is an internal service boundary for Payment Processing after it has persisted a completed payment and agent association; Payment Processing remains responsible for payment state transitions.
 - Payment Processing should use `CalculateFeeQuoteAsync` for a non-authoritative quote, call `CalculateFeeAsync` for the payment-time fee, persist the fee and total with the payment, and call `ProcessAgentCommissionAsync` only after a persisted agent payment is completed. The current `Payment` entity has no `FeeRuleId` or `PromotionId` fields; preserving those provenance identifiers requires an agreed existing storage location or a separate schema change, which this module does not introduce.
 - Only EGP is supported by the current requirements and implementation.
-- SQL Server integration tests, including the migration regression cases, require `PAYLINK_TEST_SQLSERVER`. If it is unset, those cases are skipped and neither migration execution nor SQL Server concurrency behavior is verified by that test run.
+- SQL Server integration tests, including the migration regression cases, require `PAYLINK_TEST_SQLSERVER`. The final independent local run passed all SQL Server integration tests, but shared GitHub CI does not currently configure this connection, so their execution in CI is not guaranteed.

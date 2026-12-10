@@ -270,18 +270,24 @@ public class LimitRule
 }
 
 // 24. NOTIFICATIONS
+
 public class Notification
 {
     public Guid Id { get; set; }
     public Guid PaymentId { get; set; }
     public Guid CustomerId { get; set; }
     public string Channel { get; set; } = string.Empty;
+    public string Recipient { get; set; } = string.Empty;
     public string TemplateKey { get; set; } = string.Empty;
     public string Message { get; set; } = string.Empty;
     public int RetryCount { get; set; }
-    public string Status { get; set; } = string.Empty;
+    public string Status { get; set; } = "PENDING";
     public DateTime CreatedAt { get; set; }
+    public DateTime? NextAttemptAt { get; set; }
+    public DateTime? DeliveredAt { get; set; }
+    public string? LastError { get; set; }
 }
+
 
 // 25. AUDIT_LOG_ENTRIES
 public class AuditLogEntry

@@ -345,6 +345,105 @@ public sealed class PaymentIdempotencyTests : IDisposable
         });
     }
 
+    [Fact]
+    public void Duplicate_key_sql_error_numbers_2601_and_2627_are_detected()
+    {
+        var ex2601 = new DbUpdateException("dup", CreateSqlException(2601));
+        var ex2627 = new DbUpdateException("dup", CreateSqlException(2627));
+
+        Assert.True(PaymentProcessingService.IsDuplicateKeyViolation(ex2601));
+        Assert.True(PaymentProcessingService.IsDuplicateKeyViolation(ex2627));
+    }
+
+    [Fact]
+    public void Unrelated_sql_error_number_is_not_treated_as_duplicate_key()
+    {
+        var fkViolation = new DbUpdateException("fk", CreateSqlException(547));
+        var deadlock = new DbUpdateException("deadlock", CreateSqlException(1205));
+
+        Assert.False(PaymentProcessingService.IsDuplicateKeyViolation(fkViolation));
+        Assert.False(PaymentProcessingService.IsDuplicateKeyViolation(deadlock));
+        Assert.False(PaymentProcessingService.IsDuplicateKeyViolation(new DbUpdateException("no inner")));
+        Assert.False(PaymentProcessingService.IsDuplicateKeyViolation(new DbUpdateException("wrapped", new InvalidOperationException("not sql"))));
+    }
+
+    private static Microsoft.Data.SqlClient.SqlException CreateSqlException(int number)
+    {
+        var error = Create<Microsoft.Data.SqlClient.SqlError>();
+        SetFieldOrProperty(error, "_number", number);
+        SetFieldOrProperty(error, "<Number>k__BackingField", number);
+
+        var errorCollection = Create<Microsoft.Data.SqlClient.SqlErrorCollection>();
+        // Initialize internal storage used by SqlErrorCollection.Add in Microsoft.Data.SqlClient.
+        var errorsField = typeof(Microsoft.Data.SqlClient.SqlErrorCollection)
+            .GetFields(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
+            .FirstOrDefault(f => typeof(System.Collections.IList).IsAssignableFrom(f.FieldType));
+        if (errorsField is not null)
+        {
+            var list = (System.Collections.IList)Activator.CreateInstance(errorsField.FieldType)!;
+            errorsField.SetValue(errorCollection, list);
+            list.Add(error);
+        }
+        else
+        {
+            typeof(Microsoft.Data.SqlClient.SqlErrorCollection)
+                .GetMethod("Add", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public)!
+                .Invoke(errorCollection, new object[] { error });
+        }
+
+        var create = typeof(Microsoft.Data.SqlClient.SqlException).GetMethods(System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public)
+            .First(m => m.Name == "CreateException" && m.GetParameters().Length == 2 && m.GetParameters()[0].ParameterType == typeof(Microsoft.Data.SqlClient.SqlErrorCollection));
+        return (Microsoft.Data.SqlClient.SqlException)create.Invoke(null, new object?[] { errorCollection, "7.0.0" })!;
+    }
+
+    private static T Create<T>() => (T)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(T));
+
+    private static void SetFieldOrProperty(object target, string name, object value)
+    {
+        var type = target.GetType();
+        while (type is not null)
+        {
+            var field = type.GetField(name, System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public);
+            if (field is not null)
+            {
+                field.SetValue(target, value);
+                return;
+            }
+
+            var prop = type.GetProperty(name, System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public);
+            if (prop is not null && prop.CanWrite)
+            {
+                prop.SetValue(target, value);
+                return;
+            }
+
+            type = type.BaseType;
+        }
+    }
+
+    private static object? GetFieldOrProperty(object target, string name)
+    {
+        var type = target.GetType();
+        while (type is not null)
+        {
+            var field = type.GetField(name, System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public);
+            if (field is not null)
+            {
+                return field.GetValue(target);
+            }
+
+            var prop = type.GetProperty(name, System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public);
+            if (prop is not null && prop.CanRead)
+            {
+                return prop.GetValue(target);
+            }
+
+            type = type.BaseType;
+        }
+
+        return null;
+    }
+
     /// <summary>
     /// Test double for the money-moving seam. It records every execution so a
     /// test can prove the customer is never charged twice, without depending on

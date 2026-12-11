@@ -1,10 +1,14 @@
+using System.Collections.Concurrent;
 using System.Globalization;
 using System.Text.Json;
+using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using PayLink.Api.Data;
 using PayLink.Api.Modules.Payments.Application.DTOs;
 using PayLink.Api.Modules.Payments.Application.Interfaces;
 using PayLink.Api.Modules.Payments.Domain;
+using PayLink.Api.Modules.Payments.Domain.Fraud;
 
 namespace PayLink.Api.Modules.Payments.Application.Services;
 
@@ -15,8 +19,10 @@ namespace PayLink.Api.Modules.Payments.Application.Services;
 ///   * this service validates the key and request, computes the request
 ///     fingerprint, persists the Payment and IdempotencyKey, decides replay vs
 ///     conflict, and invokes the pipeline exactly once for a brand-new payment;
-///   * <see cref="IPaymentExecutionPipeline"/> owns all fraud, fee, wallet and
-///     biller work, so this service never calculates fees or moves money.
+///   * <see cref="IFraudCheckChain"/> runs before the pipeline so a rejected
+///     payment never reaches fee calculation, wallet holds, or biller calls;
+///   * <see cref="IPaymentExecutionPipeline"/> owns fee, wallet and biller work,
+///     so this service never calculates fees or moves money.
 ///
 /// Crash window: if the process stops after SaveChanges persists the Payment and
 /// IdempotencyKey but before <see cref="IPaymentExecutionPipeline.ExecuteAsync"/>
@@ -33,15 +39,29 @@ namespace PayLink.Api.Modules.Payments.Application.Services;
 /// </summary>
 public sealed class PaymentProcessingService : IPaymentProcessingService
 {
+    // Process-local per-customer gate for fraud evaluation. SQL Server also uses a
+    // row lock (see EvaluateFraudChecksAsync) for cross-process safety.
+    private static readonly ConcurrentDictionary<Guid, SemaphoreSlim> FraudEvaluationLocks = new();
+
+    // Process-local per-idempotency-key gate. It prevents same-process concurrent
+    // requests from replaying a transient Initiated row that may be rolled back
+    // (SQL Server) or removed after a non-fraud evaluation failure (InMemory).
+    // It is not a cross-instance guarantee; SQL Server uses a DB transaction + the
+    // unique idempotency key constraint for cross-instance safety.
+    private static readonly ConcurrentDictionary<string, SemaphoreSlim> IdempotencyKeyLocks = new();
+
     private readonly PayLinkDbContext _dbContext;
     private readonly IPaymentExecutionPipeline _executionPipeline;
+    private readonly IFraudCheckChain? _fraudCheckChain;
 
     public PaymentProcessingService(
         PayLinkDbContext dbContext,
-        IPaymentExecutionPipeline executionPipeline)
+        IPaymentExecutionPipeline executionPipeline,
+        IFraudCheckChain? fraudCheckChain = null)
     {
         _dbContext = dbContext;
         _executionPipeline = executionPipeline;
+        _fraudCheckChain = fraudCheckChain;
     }
 
     public async Task<CreatePaymentOutcome> CreatePaymentAsync(
@@ -54,54 +74,177 @@ public sealed class PaymentProcessingService : IPaymentProcessingService
         var effectiveInputs = await ResolveBillerInputsAsync(request, cancellationToken);
         var fingerprint = PaymentRequestFingerprint.Compute(request, effectiveInputs);
 
-        var existing = await FindIdempotencyKeyAsync(key, cancellationToken);
-        if (existing is not null)
-        {
-            return await CreateReplayOutcomeAsync(existing, request, fingerprint, cancellationToken);
-        }
-
-        var paymentId = Guid.NewGuid();
-        var now = DateTime.UtcNow;
-        var payment = await BuildPendingPaymentAsync(request, paymentId, now, cancellationToken);
-        var idempotencyKey = BuildIdempotencyKey(key, request.CustomerId, paymentId, fingerprint, now);
-
-        _dbContext.Payments.Add(payment);
-        _dbContext.IdempotencyKeys.Add(idempotencyKey);
-
+        var keyGate = IdempotencyKeyLocks.GetOrAdd(key, _ => new SemaphoreSlim(1, 1));
+        await keyGate.WaitAsync(cancellationToken);
         try
         {
-            // A single SaveChanges wraps both inserts in one transaction on
-            // SQL Server, so either the payment and its key both persist or neither.
-            await _dbContext.SaveChangesAsync(cancellationToken);
-        }
-        catch (Exception exception) when (exception is DbUpdateException or ArgumentException)
-        {
-            var replay = await TryResolveConcurrentReplayAsync(
+            var existing = await FindIdempotencyKeyAsync(key, cancellationToken);
+            if (existing is not null)
+            {
+                return await CreateReplayOutcomeAsync(existing, request, fingerprint, cancellationToken);
+            }
+
+            var paymentId = Guid.NewGuid();
+            var now = DateTime.UtcNow;
+            var payment = await BuildPendingPaymentAsync(request, paymentId, now, cancellationToken);
+            var idempotencyKey = BuildIdempotencyKey(key, request.CustomerId, paymentId, fingerprint, now);
+
+            var rejection = await PersistAndEvaluateNewPaymentAsync(
+                payment,
+                idempotencyKey,
                 key,
                 request,
                 fingerprint,
-                paymentId,
                 cancellationToken);
 
-            if (replay is null)
+            if (rejection is not null)
             {
-                // Not a duplicate-key race (for example a different constraint),
-                // so surface the original failure unchanged.
-                throw;
+                return rejection;
             }
 
-            return replay;
+            // Execute exactly once and only after the key is persisted, so a duplicate
+            // request can never run the money-moving pipeline a second time.
+            await _executionPipeline.ExecuteAsync(paymentId, cancellationToken);
+
+            var persisted = await _dbContext.Payments
+                .AsNoTracking()
+                .SingleAsync(candidate => candidate.Id == paymentId, cancellationToken);
+
+            return new CreatePaymentOutcome(ToResult(persisted), IsReplay: false);
         }
+        finally
+        {
+            keyGate.Release();
+        }
+    }
 
-        // Execute exactly once and only after the key is persisted, so a duplicate
-        // request can never run the money-moving pipeline a second time.
-        await _executionPipeline.ExecuteAsync(paymentId, cancellationToken);
+    private async Task<CreatePaymentOutcome?> PersistAndEvaluateNewPaymentAsync(
+        Payment payment,
+        IdempotencyKey idempotencyKey,
+        string key,
+        CreatePaymentRequest request,
+        string fingerprint,
+        CancellationToken cancellationToken)
+    {
+        var useSqlServerTransaction = _dbContext.Database.IsSqlServer();
+        await using var transaction = useSqlServerTransaction
+            ? await _dbContext.Database.BeginTransactionAsync(cancellationToken)
+            : null;
 
-        var persisted = await _dbContext.Payments
-            .AsNoTracking()
-            .SingleAsync(candidate => candidate.Id == paymentId, cancellationToken);
+        try
+        {
+            _dbContext.Payments.Add(payment);
+            _dbContext.IdempotencyKeys.Add(idempotencyKey);
 
-        return new CreatePaymentOutcome(ToResult(persisted), IsReplay: false);
+            try
+            {
+                // On SQL Server this runs inside an explicit transaction so the new
+                // key/payment are not visible to other sessions until commit. That
+                // prevents a concurrent same-key request from replaying a row that may
+                // still be rolled back after a non-fraud evaluation failure.
+                await _dbContext.SaveChangesAsync(cancellationToken);
+            }
+            catch (DbUpdateException exception) when (useSqlServerTransaction && IsDuplicateKeyViolation(exception))
+            {
+                // The failed insert dooms the SQL transaction; roll back before replay lookup.
+                await transaction!.RollbackAsync(CancellationToken.None);
+
+                var replay = await TryResolveConcurrentReplayAsync(
+                    key,
+                    request,
+                    fingerprint,
+                    payment.Id,
+                    cancellationToken);
+
+                if (replay is null)
+                {
+                    throw;
+                }
+
+                return replay;
+            }
+            catch (DbUpdateException) when (useSqlServerTransaction)
+            {
+                // Unrelated SQL Server failure (FK/constraint/connectivity/etc.): roll back
+                // and rethrow. Do not route into idempotency replay resolution.
+                await transaction!.RollbackAsync(CancellationToken.None);
+                throw;
+            }
+            catch (ArgumentException) when (!useSqlServerTransaction)
+            {
+                // InMemory provider throws ArgumentException for duplicate key values.
+                // Keep this path separate from SQL Server handling.
+                var replay = await TryResolveConcurrentReplayAsync(
+                    key,
+                    request,
+                    fingerprint,
+                    payment.Id,
+                    cancellationToken);
+
+                if (replay is null)
+                {
+                    throw;
+                }
+
+                return replay;
+            }
+
+            // Run fraud checks exactly once for this new payment attempt, before any
+            // money movement or biller call. Replays return earlier and never reach here.
+            var rejection = await EvaluateFraudChecksAsync(payment, cancellationToken);
+            if (rejection is not null)
+            {
+                // EvaluateFraudChecksAsync has already persisted the rejected state.
+                // Commit with CancellationToken.None so a cancellation after the decision
+                // does not roll back an already-recorded fraud rejection.
+                if (transaction is not null)
+                {
+                    await transaction.CommitAsync(CancellationToken.None);
+                }
+
+                return new CreatePaymentOutcome(rejection, IsReplay: false);
+            }
+
+            // Commit the idempotency key/payment before pipeline execution. Use
+            // CancellationToken.None so a late cancellation does not roll back the key
+            // after fraud evaluation has passed (which would reopen duplicate execution).
+            if (transaction is not null)
+            {
+                await transaction.CommitAsync(CancellationToken.None);
+            }
+
+            // For InMemory (no real transaction), the committed save is intentional:
+            // the idempotency key must exist before pipeline execution.
+            return null;
+        }
+        catch (FraudCheckRejectedException)
+        {
+            // Rejection persistence is handled inside EvaluateFraudChecksAsync; any
+            // exception escaping here is unexpected and should not trigger cleanup.
+            if (transaction is not null)
+            {
+                await TryRollbackAsync(transaction);
+            }
+
+            throw;
+        }
+        catch (Exception)
+        {
+            // Non-fraud/system failure before pipeline execution. On SQL Server the
+            // transaction rollback removes the uncommitted payment+key so no replay can
+            // observe them. On InMemory (no real transaction) remove the unprocessed rows
+            // while the per-key gate is still held to prevent a concurrent replay race.
+            if (transaction is not null)
+            {
+                await TryRollbackAsync(transaction);
+            }
+            else
+            {
+                await TryCleanupUnprocessedPaymentForInMemoryAsync(payment.Id, key);
+            }
+
+            throw;
+        }
     }
 
     private async Task<IdempotencyKey?> FindIdempotencyKeyAsync(
@@ -125,7 +268,10 @@ public sealed class PaymentProcessingService : IPaymentProcessingService
         // DbUpdateException and ignores transactions, so its losing insert may
         // have left an orphan payment behind; SQL Server rolls the transaction
         // back and the orphan lookup below is simply empty.
-        _dbContext.ChangeTracker.Clear();
+        DetachTrackedEntity(_dbContext.ChangeTracker.Entries<Payment>()
+            .FirstOrDefault(entry => entry.Entity.Id == attemptedPaymentId));
+        DetachTrackedEntity(_dbContext.ChangeTracker.Entries<IdempotencyKey>()
+            .FirstOrDefault(entry => string.Equals(entry.Entity.Key, key, StringComparison.Ordinal)));
 
         var winningKey = await FindIdempotencyKeyAsync(key, cancellationToken);
         if (winningKey is null)
@@ -236,6 +382,84 @@ public sealed class PaymentProcessingService : IPaymentProcessingService
 
         _dbContext.Payments.Remove(orphan);
         await _dbContext.SaveChangesAsync(cancellationToken);
+    }
+
+    private async Task TryCleanupUnprocessedPaymentForInMemoryAsync(Guid paymentId, string idempotencyKey)
+    {
+        // Best-effort InMemory-only cleanup. Runs while the per-key gate is held, so
+        // no concurrent same-key request can observe/replay the transient Initiated row.
+        // SQL Server uses transaction rollback instead and never reaches this path.
+        try
+        {
+            DetachTrackedEntity(_dbContext.ChangeTracker.Entries<Payment>()
+                .FirstOrDefault(entry => entry.Entity.Id == paymentId));
+            DetachTrackedEntity(_dbContext.ChangeTracker.Entries<IdempotencyKey>()
+                .FirstOrDefault(entry => string.Equals(entry.Entity.Key, idempotencyKey, StringComparison.Ordinal)));
+
+            var key = await _dbContext.IdempotencyKeys
+                .SingleOrDefaultAsync(candidate => candidate.Key == idempotencyKey);
+            var payment = await _dbContext.Payments
+                .SingleOrDefaultAsync(candidate => candidate.Id == paymentId);
+
+            if (payment is null || !string.Equals(payment.State, PaymentStates.Initiated, StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            if (key is not null && key.PaymentId == paymentId)
+            {
+                _dbContext.IdempotencyKeys.Remove(key);
+            }
+
+            _dbContext.Payments.Remove(payment);
+            await _dbContext.SaveChangesAsync(CancellationToken.None);
+        }
+        catch
+        {
+            // Best-effort cleanup only. The original non-fraud exception must not be masked.
+            // If cleanup fails, the Initiated+key may remain and requires manual recovery.
+            DetachTrackedEntity(_dbContext.ChangeTracker.Entries<Payment>()
+                .FirstOrDefault(entry => entry.Entity.Id == paymentId));
+            DetachTrackedEntity(_dbContext.ChangeTracker.Entries<IdempotencyKey>()
+                .FirstOrDefault(entry => string.Equals(entry.Entity.Key, idempotencyKey, StringComparison.Ordinal)));
+        }
+    }
+
+    private void DetachTrackedEntity(Microsoft.EntityFrameworkCore.ChangeTracking.EntityEntry? entry)
+    {
+        if (entry is not null)
+        {
+            entry.State = EntityState.Detached;
+        }
+    }
+
+    private static async Task TryRollbackAsync(IDbContextTransaction transaction)
+    {
+        try
+        {
+            await transaction.RollbackAsync(CancellationToken.None);
+        }
+        catch
+        {
+            // Rollback is best effort; the original exception must be preserved.
+        }
+    }
+
+    internal static bool IsDuplicateKeyViolation(DbUpdateException exception)
+    {
+        // SQL Server reports duplicate PK/unique-constraint violations as 2627 and
+        // duplicate unique-index violations as 2601. Only these should trigger
+        // idempotency replay resolution; all other DB failures must be rethrown.
+        for (var current = exception.InnerException; current is not null; current = current.InnerException)
+        {
+            if (current is SqlException sqlException &&
+                sqlException.Errors.Cast<SqlError>().Any(error => error.Number is 2601 or 2627))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private async Task<IReadOnlyDictionary<string, string>> ResolveBillerInputsAsync(
@@ -372,6 +596,68 @@ public sealed class PaymentProcessingService : IPaymentProcessingService
             payment.Amount,
             payment.Fee,
             payment.Total);
+    }
+
+    private async Task<PaymentResult?> EvaluateFraudChecksAsync(Payment payment, CancellationToken cancellationToken)
+    {
+        if (_fraudCheckChain is null)
+        {
+            return null;
+        }
+
+        var context = new PaymentFraudContext(
+            payment.Id,
+            payment.CustomerId,
+            payment.Amount,
+            payment.CreatedAt);
+
+        var gate = FraudEvaluationLocks.GetOrAdd(payment.CustomerId, _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(cancellationToken);
+        try
+        {
+            // The caller owns the SQL Server transaction when one is active so the
+            // uncommitted payment+idempotency key cannot be replayed before the fraud
+            // decision is finalized. This method still takes the per-customer lock and
+            // the account-row lock for cross-process correctness.
+            if (_dbContext.Database.IsSqlServer())
+            {
+                await LockCustomerAccountRowAsync(payment.CustomerId, cancellationToken);
+            }
+
+            try
+            {
+                await _fraudCheckChain.EvaluateAsync(context, cancellationToken);
+                return null;
+            }
+            catch (FraudCheckRejectedException exception)
+            {
+                // Persist the rejection (and any block created by a check, e.g. velocity)
+                // so the same idempotency key replays the original rejected result and the
+                // fraud side effects are not re-applied.
+                var tracked = await _dbContext.Payments
+                    .SingleAsync(candidate => candidate.Id == payment.Id, cancellationToken);
+                tracked.TransitionTo(PaymentState.Rejected);
+                tracked.RejectionReason = $"{exception.Code}: {exception.Message}";
+                tracked.UpdatedAt = context.OccurredAtUtc;
+                await _dbContext.SaveChangesAsync(cancellationToken);
+
+                return ToResult(tracked);
+            }
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    private async Task LockCustomerAccountRowAsync(Guid customerId, CancellationToken cancellationToken)
+    {
+        // Serialize fraud evaluation per customer on SQL Server to prevent concurrent
+        // requests from bypassing daily-limit or velocity thresholds.
+        await _dbContext.Database.ExecuteSqlRawAsync(
+            "SELECT TOP(1) 1 FROM ACCOUNTS WITH (UPDLOCK, ROWLOCK) WHERE CustomerId = {0}",
+            [customerId],
+            cancellationToken);
     }
 
     private static string NewReference(DateTime now)

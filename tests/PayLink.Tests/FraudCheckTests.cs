@@ -619,8 +619,12 @@ public sealed class FraudCheckTests : IDisposable
             account.Status = "BLOCKED";
             db.AccountBlocks.Add(new AccountBlock
             {
-                Id = Guid.NewGuid(), AccountId = account.Id, Reason = "Admin", Source = "SUPPORT",
-                StartsAt = DateTime.UtcNow.AddMinutes(-5), ExpiresAt = null
+                Id = Guid.NewGuid(),
+                AccountId = account.Id,
+                Reason = "Admin",
+                Source = "SUPPORT",
+                StartsAt = DateTime.UtcNow.AddMinutes(-5),
+                ExpiresAt = null
             });
             await db.SaveChangesAsync();
         }
@@ -640,8 +644,12 @@ public sealed class FraudCheckTests : IDisposable
             account.Status = "BLOCKED"; // stale status
             db.AccountBlocks.Add(new AccountBlock
             {
-                Id = Guid.NewGuid(), AccountId = account.Id, Reason = "Velocity", Source = VelocityFraudCheck.VelocityBlockSource,
-                StartsAt = DateTime.UtcNow.AddMinutes(-20), ExpiresAt = DateTime.UtcNow.AddMinutes(-10)
+                Id = Guid.NewGuid(),
+                AccountId = account.Id,
+                Reason = "Velocity",
+                Source = VelocityFraudCheck.VelocityBlockSource,
+                StartsAt = DateTime.UtcNow.AddMinutes(-20),
+                ExpiresAt = DateTime.UtcNow.AddMinutes(-10)
             });
             await db.SaveChangesAsync();
         }

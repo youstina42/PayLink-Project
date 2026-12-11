@@ -1,4 +1,4 @@
-﻿using PayLink.Api.Modules.Payments.Domain.Fraud;
+using PayLink.Api.Modules.Payments.Domain.Fraud;
 
 namespace PayLink.Api.Modules.Payments.Application.Interfaces;
 

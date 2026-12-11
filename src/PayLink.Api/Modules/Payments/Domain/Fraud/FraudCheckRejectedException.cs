@@ -1,4 +1,4 @@
-﻿namespace PayLink.Api.Modules.Payments.Domain.Fraud;
+namespace PayLink.Api.Modules.Payments.Domain.Fraud;
 
 /// <summary>
 /// Raised when a fraud check rejects a payment. The payment processing flow must

@@ -1,4 +1,4 @@
-﻿using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore;
 using PayLink.Api.Data;
 using PayLink.Api.Modules.AccountsAndWallet.Domain;
 using PayLink.Api.Modules.Payments.Application.Interfaces;

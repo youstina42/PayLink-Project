@@ -1,4 +1,4 @@
-﻿namespace PayLink.Api.Modules.Payments.Domain.Fraud;
+namespace PayLink.Api.Modules.Payments.Domain.Fraud;
 
 /// <summary>
 /// Immutable input for a fraud-check evaluation. The values come from the

@@ -15,6 +15,9 @@ using PayLink.Api.Modules.Notifications.Application.Services;
 using PayLink.Api.Modules.Notifications.Infrastructure.Providers;
 using PayLink.Api.Modules.Notifications.Infrastructure.Background;
 using PayLink.Api.Modules.Notifications.Application.DTOs;
+using PayLink.Api.Modules.Payments.Application.Interfaces;
+using PayLink.Api.Modules.Payments.Application.Services;
+using PayLink.Api.Modules.Payments.Application.Services.FraudChecks;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -39,6 +42,13 @@ builder.Services.AddScoped<IFeeCalculationStrategy, FixedFeeStrategy>();
 builder.Services.AddScoped<IFeeCalculationStrategy, PercentageFeeStrategy>();
 builder.Services.AddScoped<IFeeCalculationStrategy, TieredFeeStrategy>();
 builder.Services.AddScoped<IFeeCalculationStrategy, PromotionalFeeStrategy>();
+
+// Payment fraud checks (Chain of Responsibility). Order is enforced by FraudCheckChain.
+builder.Services.AddScoped<IFraudCheck, BlockedAccountFraudCheck>();
+builder.Services.AddScoped<IFraudCheck, DailyLimitFraudCheck>();
+builder.Services.AddScoped<IFraudCheck, VelocityFraudCheck>();
+builder.Services.AddScoped<IFraudCheckChain, FraudCheckChain>();
+
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddOpenApi();
 

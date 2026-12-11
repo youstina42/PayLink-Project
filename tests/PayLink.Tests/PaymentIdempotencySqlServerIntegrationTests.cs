@@ -3,6 +3,7 @@ using PayLink.Api.Data;
 using PayLink.Api.Modules.Payments.Application.DTOs;
 using PayLink.Api.Modules.Payments.Application.Interfaces;
 using PayLink.Api.Modules.Payments.Application.Services;
+using PayLink.Api.Modules.Payments.Domain.Fraud;
 
 namespace PayLink.Tests;
 
@@ -75,6 +76,63 @@ public sealed class PaymentIdempotencySqlServerIntegrationTests
             key => key.Key == "concurrent-sql-key"));
     }
 
+    [SqlServerIntegrationFact]
+    public async Task Concurrent_same_key_requests_do_not_replay_temporary_initiated_payment_when_fraud_evaluation_fails()
+    {
+        await using var database = await IsolatedSqlServerDatabase.CreateAsync();
+        var customer = await AccountsAndWalletTestData.CreateCustomerAsync(database.Context);
+        var serviceId = await CreateBillableServiceAsync(database.Context);
+        var request = new CreatePaymentRequest(
+            customer.UserId, serviceId, 100.00m, "concurrent-sql-fraud-failure");
+
+        var gate = new ManualResetEventSlim(false);
+        var release = new ManualResetEventSlim(false);
+        var firstPipeline = new RecordingPaymentExecutionPipeline();
+        var secondPipeline = new RecordingPaymentExecutionPipeline();
+
+        async Task<CreatePaymentOutcome> SendFailingAsync()
+        {
+            await using var context = database.CreateContext();
+            var chain = new TestFraudCheckChain(new ThrowingFraudCheck(async () =>
+            {
+                gate.Set();
+                release.Wait(TimeSpan.FromSeconds(10));
+                throw new InvalidOperationException("Simulated config failure during fraud evaluation.");
+            }));
+            var service = new PaymentProcessingService(context, firstPipeline, chain);
+            return await service.CreatePaymentAsync(request);
+        }
+
+        async Task<CreatePaymentOutcome> SendNormalAsync()
+        {
+            await using var context = database.CreateContext();
+            var service = new PaymentProcessingService(context, secondPipeline);
+            return await service.CreatePaymentAsync(request);
+        }
+
+        var first = Task.Run(SendFailingAsync);
+        Assert.True(gate.Wait(TimeSpan.FromSeconds(10)));
+
+        var second = Task.Run(SendNormalAsync);
+        await Task.Delay(200);
+        Assert.False(second.IsCompleted);
+
+        release.Set();
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => first);
+        var outcome2 = await second;
+
+        Assert.False(outcome2.IsReplay);
+        Assert.Empty(firstPipeline.Executions);
+        Assert.Single(secondPipeline.Executions);
+
+        await using var verifyContext = database.CreateContext();
+        Assert.Equal(1, await verifyContext.Payments.CountAsync(payment => payment.CustomerId == customer.UserId));
+        Assert.Equal(1, await verifyContext.IdempotencyKeys.CountAsync(key => key.Key == "concurrent-sql-fraud-failure"));
+        var stored = await verifyContext.Payments.SingleAsync(payment => payment.CustomerId == customer.UserId);
+        Assert.NotEqual("Rejected", stored.State);
+    }
+
     private static IdempotencyKey NewKey(
         string key,
         Guid customerId,
@@ -145,6 +203,38 @@ public sealed class PaymentIdempotencySqlServerIntegrationTests
             }
 
             return Task.CompletedTask;
+        }
+    }
+
+    private sealed class TestFraudCheckChain : IFraudCheckChain
+    {
+        private readonly IFraudCheck _check;
+
+        public TestFraudCheckChain(IFraudCheck check)
+        {
+            _check = check;
+        }
+
+        public Task EvaluateAsync(PaymentFraudContext context, CancellationToken cancellationToken = default)
+        {
+            return _check.EvaluateAsync(context, cancellationToken);
+        }
+    }
+
+    private sealed class ThrowingFraudCheck : IFraudCheck
+    {
+        private readonly Func<Task> _action;
+
+        public ThrowingFraudCheck(Func<Task> action)
+        {
+            _action = action;
+        }
+
+        public string Name => "throwing";
+
+        public Task EvaluateAsync(PaymentFraudContext context, CancellationToken cancellationToken = default)
+        {
+            return _action();
         }
     }
 }

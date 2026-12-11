@@ -272,6 +272,85 @@ public sealed class AccountsAndWalletService : IAccountsAndWalletService
         await ValidatePaymentLimitsAsync(customer, request.Amount, atUtc, null, cancellationToken);
     }
 
+    public async Task<IReadOnlyList<PaymentLimitRuleDto>> GetPaymentLimitRulesAsync(
+        Guid actorUserId,
+        CancellationToken cancellationToken = default)
+    {
+        await EnsureActorAsync(actorUserId, cancellationToken, "Admin");
+        var rules = await _repository.Query<LimitRule>()
+            .AsNoTracking()
+            .Where(item => item.VerificationLevel == VerificationLevel.Basic.ToString() ||
+                           item.VerificationLevel == VerificationLevel.Verified.ToString())
+            .OrderBy(item => item.VerificationLevel)
+            .ToListAsync(cancellationToken);
+
+        var basicRule = rules.SingleOrDefault(item =>
+            item.VerificationLevel == VerificationLevel.Basic.ToString());
+        var verifiedRule = rules.SingleOrDefault(item =>
+            item.VerificationLevel == VerificationLevel.Verified.ToString());
+        if (basicRule is null || verifiedRule is null)
+        {
+            throw new InvalidOperationException("A payment limit rule is not configured for every verification level.");
+        }
+
+        return [ToPaymentLimitRuleDto(basicRule), ToPaymentLimitRuleDto(verifiedRule)];
+    }
+
+    public async Task<PaymentLimitRuleDto> UpdatePaymentLimitRuleAsync(
+        UpdatePaymentLimitRuleRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        var reason = RequiredText(request.Reason, nameof(request.Reason));
+        if (!Enum.IsDefined(request.VerificationLevel))
+        {
+            throw new ArgumentException("The verification level is invalid.", nameof(request));
+        }
+
+        ValidatePaymentLimitValues(
+            request.MinPayment,
+            request.MaxPayment,
+            request.DailyLimit);
+
+        return await _repository.ExecuteInTransactionAsync(async ct =>
+        {
+            await EnsureActorAsync(request.ActorUserId, ct, "Admin");
+            var rule = await _repository.Query<LimitRule>()
+                .SingleOrDefaultAsync(
+                    item => item.VerificationLevel == request.VerificationLevel.ToString(),
+                    ct)
+                ?? throw new InvalidOperationException("The payment limit rule does not exist.");
+
+            var oldValue = JsonSerializer.Serialize(new
+            {
+                rule.VerificationLevel,
+                rule.MinPayment,
+                rule.MaxPayment,
+                rule.DailyLimit
+            });
+            rule.MinPayment = request.MinPayment;
+            rule.MaxPayment = request.MaxPayment;
+            rule.DailyLimit = request.DailyLimit;
+            var newValue = JsonSerializer.Serialize(new
+            {
+                rule.VerificationLevel,
+                rule.MinPayment,
+                rule.MaxPayment,
+                rule.DailyLimit
+            });
+            AddAudit(
+                request.ActorUserId,
+                "PaymentLimitRuleUpdated",
+                "LimitRule",
+                rule.Id,
+                reason,
+                oldValue,
+                newValue);
+
+            return ToPaymentLimitRuleDto(rule);
+        }, cancellationToken);
+    }
+
     public async Task<IReadOnlyList<WalletTransactionDto>> GetTransactionHistoryAsync(
         Guid customerId,
         CancellationToken cancellationToken = default)
@@ -870,6 +949,44 @@ public sealed class AccountsAndWalletService : IAccountsAndWalletService
             throw new PaymentLimitExceededException("daily");
         }
     }
+
+    private static void ValidatePaymentLimitValues(
+        decimal minPayment,
+        decimal maxPayment,
+        decimal dailyLimit)
+    {
+        ValidatePaymentLimitAmount(minPayment, nameof(minPayment));
+        ValidatePaymentLimitAmount(maxPayment, nameof(maxPayment));
+        ValidatePaymentLimitAmount(dailyLimit, nameof(dailyLimit));
+
+        if (minPayment > maxPayment)
+        {
+            throw new ArgumentException("The minimum payment cannot exceed the maximum payment.");
+        }
+
+        if (dailyLimit < minPayment)
+        {
+            throw new ArgumentException("The daily limit cannot be lower than the minimum payment.");
+        }
+    }
+
+    private static void ValidatePaymentLimitAmount(decimal amount, string parameterName)
+    {
+        if (amount < 0m || decimal.Round(amount, 2) != amount)
+        {
+            throw new ArgumentOutOfRangeException(
+                parameterName,
+                "Payment limits must be nonnegative and have no more than two decimal places.");
+        }
+    }
+
+    private static PaymentLimitRuleDto ToPaymentLimitRuleDto(LimitRule rule) =>
+        new(
+            rule.Id,
+            Enum.Parse<VerificationLevel>(rule.VerificationLevel, ignoreCase: true),
+            rule.MinPayment,
+            rule.MaxPayment,
+            rule.DailyLimit);
 
     private async Task<(decimal Available, decimal Held)> CalculateBalancesAsync(
         Guid walletId,

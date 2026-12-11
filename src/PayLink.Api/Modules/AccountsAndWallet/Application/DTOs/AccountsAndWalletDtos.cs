@@ -141,3 +141,18 @@ public sealed record PaymentLimitCheckRequest(
     Guid CustomerId,
     decimal Amount,
     DateTime? AtUtc = null);
+
+public sealed record PaymentLimitRuleDto(
+    Guid Id,
+    VerificationLevel VerificationLevel,
+    decimal MinPayment,
+    decimal MaxPayment,
+    decimal DailyLimit);
+
+public sealed record UpdatePaymentLimitRuleRequest(
+    VerificationLevel VerificationLevel,
+    Guid ActorUserId,
+    decimal MinPayment,
+    decimal MaxPayment,
+    decimal DailyLimit,
+    string Reason);

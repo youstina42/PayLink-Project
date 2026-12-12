@@ -53,31 +53,77 @@ public sealed class BillerCatalogService : IBillerCatalogService
             throw Validation("All biller fields are required.");
         }
 
+        if (request.Services is null || request.Services.Count == 0)
+        {
+            throw Validation("At least one service is required.");
+        }
+
+        foreach (var initialService in request.Services)
+        {
+            if (initialService is null)
+            {
+                throw Validation("Initial services cannot contain null values.");
+            }
+
+            ValidateServiceName(initialService.Name);
+            ValidateAmounts(initialService.MinAmount, initialService.MaxAmount);
+        }
+
         var code = request.Code.Trim().ToUpperInvariant();
+        var name = NormalizeBillerName(request.Name);
+        var normalizedName = name;
         var protocol = request.Protocol.Trim().ToUpperInvariant();
         var status = request.Status.Trim();
 
         ValidateProtocol(protocol);
-        status = NormalizeBillerStatus(status);
+        _ = NormalizeBillerStatus(status);
 
         if (await _repository.BillerCodeExistsAsync(code, cancellationToken: cancellationToken))
         {
             throw Conflict("Biller code already exists.");
         }
 
+        if (await _repository.BillerNameExistsAsync(
+                normalizedName,
+                cancellationToken: cancellationToken))
+        {
+            throw Conflict("Biller name already exists.");
+        }
+
         var biller = new Biller
         {
             Id = Guid.NewGuid(),
             Code = code,
-            Name = request.Name.Trim(),
+            Name = name,
             ServiceType = request.ServiceType.Trim(),
             Protocol = protocol,
-            Status = status,
+            Status = "Active",
             AdapterKey = request.AdapterKey.Trim()
         };
 
         _repository.Add(biller);
-        await _repository.SaveChangesAsync(cancellationToken);
+        foreach (var initialService in request.Services)
+        {
+            _repository.Add(new BillerService
+            {
+                Id = Guid.NewGuid(),
+                BillerId = biller.Id,
+                Name = initialService.Name.Trim(),
+                MinAmount = initialService.MinAmount,
+                MaxAmount = initialService.MaxAmount,
+                Status = "Active"
+            });
+        }
+
+        try
+        {
+            await _repository.SaveChangesAsync(cancellationToken);
+        }
+        catch (BillerNameConflictException)
+        {
+            throw Conflict("Biller name already exists.");
+        }
+
         return ToDto(biller);
     }
 
@@ -100,6 +146,7 @@ public sealed class BillerCatalogService : IBillerCatalogService
         }
 
         var code = request.Code!.Trim().ToUpperInvariant();
+        var name = NormalizeBillerName(request.Name!);
         var protocol = request.Protocol!.Trim().ToUpperInvariant();
         var status = request.Status!.Trim();
 
@@ -111,14 +158,27 @@ public sealed class BillerCatalogService : IBillerCatalogService
             throw Conflict("Another biller already uses this code.");
         }
 
+        if (await _repository.BillerNameExistsAsync(name, id, cancellationToken))
+        {
+            throw Conflict("Another biller already uses this name.");
+        }
+
         biller.Code = code;
-        biller.Name = request.Name!.Trim();
+        biller.Name = name;
         biller.ServiceType = request.ServiceType!.Trim();
         biller.Protocol = protocol;
         biller.Status = status;
         biller.AdapterKey = request.AdapterKey!.Trim();
 
-        await _repository.SaveChangesAsync(cancellationToken);
+        try
+        {
+            await _repository.SaveChangesAsync(cancellationToken);
+        }
+        catch (BillerNameConflictException)
+        {
+            throw Conflict("Another biller already uses this name.");
+        }
+
         return ToDto(biller);
     }
 
@@ -164,6 +224,13 @@ public sealed class BillerCatalogService : IBillerCatalogService
             status = NormalizeBillerStatus(status);
         }
 
+        var name = request.Name is null ? null : NormalizeBillerName(request.Name);
+        if (name is not null &&
+            await _repository.BillerNameExistsAsync(name, id, cancellationToken))
+        {
+            throw Conflict("Another biller already uses this name.");
+        }
+
         if (code is not null)
         {
             if (await _repository.BillerCodeExistsAsync(code, id, cancellationToken))
@@ -174,9 +241,9 @@ public sealed class BillerCatalogService : IBillerCatalogService
             biller.Code = code;
         }
 
-        if (request.Name is not null)
+        if (name is not null)
         {
-            biller.Name = request.Name.Trim();
+            biller.Name = name;
         }
 
         if (request.ServiceType is not null)
@@ -199,7 +266,15 @@ public sealed class BillerCatalogService : IBillerCatalogService
             biller.AdapterKey = request.AdapterKey.Trim();
         }
 
-        await _repository.SaveChangesAsync(cancellationToken);
+        try
+        {
+            await _repository.SaveChangesAsync(cancellationToken);
+        }
+        catch (BillerNameConflictException)
+        {
+            throw Conflict("Another biller already uses this name.");
+        }
+
         return ToDto(biller);
     }
 
@@ -357,7 +432,18 @@ public sealed class BillerCatalogService : IBillerCatalogService
         Guid serviceId,
         CancellationToken cancellationToken = default)
     {
-        _ = await GetBillerServiceEntityAsync(billerId, serviceId, cancellationToken);
+        var biller = await GetBillerEntityAsync(billerId, cancellationToken);
+        if (!IsActive(biller.Status))
+        {
+            throw Validation("This biller is currently inactive.");
+        }
+
+        var service = await GetBillerServiceEntityAsync(billerId, serviceId, cancellationToken);
+        if (!IsActive(service.Status))
+        {
+            throw Validation("This service is currently inactive.");
+        }
+
         var fields = await _repository.GetRequiredFieldsAsync(serviceId, cancellationToken);
         return fields.Select(ToDto).ToArray();
     }
@@ -609,4 +695,6 @@ public sealed class BillerCatalogService : IBillerCatalogService
 
     private static BillerCatalogException Conflict(string message) =>
         new(BillerCatalogErrorKind.Conflict, message);
+
+    private static string NormalizeBillerName(string name) => name.Trim(' ');
 }

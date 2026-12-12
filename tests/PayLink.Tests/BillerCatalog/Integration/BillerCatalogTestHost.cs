@@ -25,17 +25,32 @@ internal sealed class BillerCatalogTestHost : IAsyncDisposable
 
     public HttpClient Client { get; }
 
-    public static async Task<BillerCatalogTestHost> CreateAsync()
+    public static async Task<BillerCatalogTestHost> CreateAsync(
+        string? sqlServerConnectionString = null)
     {
-        var databaseName = $"BillerCatalogTests-{Guid.NewGuid():N}";
-        var dbContextOptions = new DbContextOptionsBuilder<PayLinkDbContext>()
-            .UseInMemoryDatabase(databaseName)
-            .Options;
+        DbContextOptions<PayLinkDbContext> dbContextOptions;
 
         var builder = WebApplication.CreateBuilder();
         builder.WebHost.UseTestServer();
-        builder.Services.AddDbContext<PayLinkDbContext>(options =>
-            options.UseInMemoryDatabase(databaseName));
+
+        if (string.IsNullOrWhiteSpace(sqlServerConnectionString))
+        {
+            var databaseName = $"BillerCatalogTests-{Guid.NewGuid():N}";
+            dbContextOptions = new DbContextOptionsBuilder<PayLinkDbContext>()
+                .UseInMemoryDatabase(databaseName)
+                .Options;
+            builder.Services.AddDbContext<PayLinkDbContext>(options =>
+                options.UseInMemoryDatabase(databaseName));
+        }
+        else
+        {
+            dbContextOptions = new DbContextOptionsBuilder<PayLinkDbContext>()
+                .UseSqlServer(sqlServerConnectionString)
+                .Options;
+            builder.Services.AddDbContext<PayLinkDbContext>(options =>
+                options.UseSqlServer(sqlServerConnectionString));
+        }
+
         builder.Services.AddBillerCatalog();
 
         var application = builder.Build();

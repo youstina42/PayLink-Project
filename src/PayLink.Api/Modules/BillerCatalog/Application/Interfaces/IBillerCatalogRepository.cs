@@ -20,6 +20,11 @@ public interface IBillerCatalogRepository
         Guid? excludedBillerId = null,
         CancellationToken cancellationToken = default);
 
+    Task<bool> BillerNameExistsAsync(
+        string normalizedName,
+        Guid? excludedBillerId = null,
+        CancellationToken cancellationToken = default);
+
     /// <summary>
     /// Gets a biller's services ordered by Name using the persistence provider's native ordering.
     /// </summary>

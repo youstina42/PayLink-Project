@@ -24,10 +24,62 @@ services:
     ports:
       - "8080:8080"
     environment:
+      ASPNETCORE_ENVIRONMENT: ${ASPNETCORE_ENVIRONMENT:?Set ASPNETCORE_ENVIRONMENT to Development or Production}
       ConnectionStrings__DefaultConnection: "Server=db,1433;Database=PayLinkDB;User Id=sa;Password=${MSSQL_SA_PASSWORD:?Please set MSSQL_SA_PASSWORD in .env};TrustServerCertificate=True"
+      BillerIntegration__ElectroCo__BaseUrl: "http://electroco-mock:5101"
+      BillerIntegration__AquaCo__BaseUrl: "http://aquaco-mock:5102"
+      BillerIntegration__TopUpNet__BaseUrl: "http://topupnet-mock:5103"
+      BillerIntegration__TopUpNet__CallbackUrl: "${TOPUPNET_MOCK_CALLBACK_URL:-http://paylink-api:8080/api/biller-callbacks/topupnet}"
+      BillerIntegration__TopUpNet__CallbackSecret: "${TOPUPNET_CALLBACK_SECRET:?Set TOPUPNET_CALLBACK_SECRET}"
     depends_on:
       db:
         condition: service_healthy
+      electroco-mock:
+        condition: service_started
+      aquaco-mock:
+        condition: service_started
+      topupnet-mock:
+        condition: service_started
+
+  electroco-mock:
+    build:
+      context: ./mocks/ElectroCo.Mock
+      dockerfile: Dockerfile
+    container_name: electroco-mock
+    ports:
+      - "5101:5101"
+    environment:
+      MOCK_SCENARIO: ${ELECTROCO_MOCK_SCENARIO:-success}
+      MOCK_DELAY_MS: ${ELECTROCO_MOCK_DELAY_MS:-0}
+
+  aquaco-mock:
+    build:
+      context: ./mocks/AquaCo.Mock
+      dockerfile: Dockerfile
+    container_name: aquaco-mock
+    ports:
+      - "5102:5102"
+    environment:
+      MOCK_SCENARIO: ${AQUACO_MOCK_SCENARIO:-success}
+      MOCK_DELAY_MS: ${AQUACO_MOCK_DELAY_MS:-0}
+
+  topupnet-mock:
+    build:
+      context: ./mocks/TopUpNet.Mock
+      dockerfile: Dockerfile
+    container_name: topupnet-mock
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "5103:5103"
+    environment:
+      MOCK_SCENARIO: ${TOPUPNET_MOCK_SCENARIO:-success}
+      MOCK_DELAY_MS: ${TOPUPNET_MOCK_DELAY_MS:-0}
+      CALLBACK_SECRET: "${TOPUPNET_CALLBACK_SECRET:?Set TOPUPNET_CALLBACK_SECRET}"
+      CALLBACK_STATUS: ${TOPUPNET_CALLBACK_STATUS:-success}
+      CALLBACK_REPEAT_COUNT: ${TOPUPNET_CALLBACK_REPEAT_COUNT:-1}
+      CALLBACK_DELAY_MS: ${TOPUPNET_CALLBACK_DELAY_MS:-250}
+      PAYLINK_CALLBACK_URL: ${TOPUPNET_MOCK_CALLBACK_URL:-http://paylink-api:8080/api/biller-callbacks/topupnet}
 
 volumes:
   sqlserver_data:

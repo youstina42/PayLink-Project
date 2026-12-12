@@ -9,11 +9,10 @@ public static class BillerCatalogEndpoints
     public static void MapBillerCatalogEndpoints(this WebApplication app)
     {
         app.MapGet("/api/billers", async (
-            string? status,
             IBillerCatalogService service,
             CancellationToken cancellationToken) =>
             await ExecuteAsync(async () =>
-                Results.Ok(await service.GetBillersAsync(status, cancellationToken))));
+                Results.Ok(await service.GetBillersAsync("Active", cancellationToken))));
 
         app.MapGet("/api/billers/{id:guid}", async (
             Guid id,

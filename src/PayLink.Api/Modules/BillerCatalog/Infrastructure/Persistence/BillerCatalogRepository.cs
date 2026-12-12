@@ -1,11 +1,15 @@
+using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using PayLink.Api.Data;
+using PayLink.Api.Modules.BillerCatalog.Application.Exceptions;
 using PayLink.Api.Modules.BillerCatalog.Application.Interfaces;
 
 namespace PayLink.Api.Modules.BillerCatalog.Infrastructure.Persistence;
 
 public sealed class BillerCatalogRepository : IBillerCatalogRepository
 {
+    private const string BillerNameCollation = "Latin1_General_100_CI_AS_SC";
+
     private readonly PayLinkDbContext _dbContext;
 
     public BillerCatalogRepository(PayLinkDbContext dbContext)
@@ -42,6 +46,16 @@ public sealed class BillerCatalogRepository : IBillerCatalogRepository
         CancellationToken cancellationToken = default) =>
         _dbContext.Billers.AnyAsync(
             biller => biller.Code == code &&
+                      (!excludedBillerId.HasValue || biller.Id != excludedBillerId.Value),
+            cancellationToken);
+
+    public Task<bool> BillerNameExistsAsync(
+        string normalizedName,
+        Guid? excludedBillerId = null,
+        CancellationToken cancellationToken = default) =>
+        _dbContext.Billers.AnyAsync(
+            biller => EF.Functions.Collate(biller.Name.Trim(), BillerNameCollation) ==
+                      EF.Functions.Collate(normalizedName, BillerNameCollation) &&
                       (!excludedBillerId.HasValue || biller.Id != excludedBillerId.Value),
             cancellationToken);
 
@@ -101,6 +115,33 @@ public sealed class BillerCatalogRepository : IBillerCatalogRepository
 
     public void Remove(RequiredField field) => _dbContext.RequiredFields.Remove(field);
 
-    public async Task SaveChangesAsync(CancellationToken cancellationToken = default) =>
-        await _dbContext.SaveChangesAsync(cancellationToken);
+    public async Task SaveChangesAsync(CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            await _dbContext.SaveChangesAsync(cancellationToken);
+        }
+        catch (DbUpdateException exception) when (IsBillerNameUniqueViolation(exception))
+        {
+            throw new BillerNameConflictException(exception);
+        }
+    }
+
+    private static bool IsBillerNameUniqueViolation(DbUpdateException exception)
+    {
+        for (Exception? current = exception; current is not null; current = current.InnerException)
+        {
+            if (current is SqlException sqlException &&
+                sqlException.Errors.Cast<SqlError>().Any(error =>
+                    error.Number == 51000 &&
+                    error.Procedure?.EndsWith(
+                        "TR_BILLERS_Name_Unique",
+                        StringComparison.OrdinalIgnoreCase) == true))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
 }

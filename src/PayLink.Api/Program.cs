@@ -17,13 +17,17 @@ using PayLink.Api.Modules.Notifications.Infrastructure.Background;
 using PayLink.Api.Modules.Notifications.Application.DTOs;
 using PayLink.Api.Modules.BillerCatalog.DependencyInjection;
 using PayLink.Api.Modules.BillerCatalog.Presentation;
+using PayLink.Api.Modules.BillerIntegration.DependencyInjection;
+using PayLink.Api.Modules.BillerIntegration.Presentation;
 
 var builder = WebApplication.CreateBuilder(args);
+var connectionString = DatabaseConnectionStringConfiguration.GetRequiredConnectionString(builder.Configuration);
 
 builder.Services.AddDbContext<PayLinkDbContext>(options =>
-    options.UseSqlServer(builder.Configuration.GetConnectionString("DefaultConnection")));
+    options.UseSqlServer(connectionString));
 
 builder.Services.AddBillerCatalog();
+builder.Services.AddBillerIntegration(builder.Configuration);
 
 builder.Services.AddScoped<IAccountsAndWalletRepository, EfAccountsAndWalletRepository>();
 builder.Services.AddScoped<IAccountsAndWalletService, AccountsAndWalletService>();
@@ -129,8 +133,8 @@ app.MapGet("/api/notifications/customer/{customerId:guid}",
 
         return Results.Ok(result);
     });
-});
 
 app.MapBillerCatalogEndpoints();
+app.MapBillerIntegrationCallbacks();
 
 app.Run();

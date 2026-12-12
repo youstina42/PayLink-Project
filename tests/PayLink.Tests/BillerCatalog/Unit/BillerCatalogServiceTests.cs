@@ -1,9 +1,12 @@
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using PayLink.Api.Data;
 using PayLink.Api.Modules.BillerCatalog.Application.DTOs;
 using PayLink.Api.Modules.BillerCatalog.Application.Exceptions;
 using PayLink.Api.Modules.BillerCatalog.Application.Interfaces;
 using PayLink.Api.Modules.BillerCatalog.Application.Services;
 using PayLink.Api.Modules.BillerCatalog.Application.Validators;
+using PayLink.Api.Modules.BillerCatalog.Infrastructure.Persistence;
 
 namespace PayLink.Tests.BillerCatalog.Unit;
 
@@ -41,6 +44,213 @@ public sealed class BillerCatalogServiceTests
         }
 
         Assert.Empty(await service.GetBillersAsync("Unknown"));
+    }
+
+    [Fact]
+    public async Task Create_biller_rejects_a_duplicate_name_after_trimming_and_ignoring_case()
+    {
+        var repository = new FakeBillerCatalogRepository();
+        repository.Billers.Add(CreateBiller("  ElectroCo  "));
+        var service = CreateService(repository);
+
+        await AssertFailureAsync(
+            () => service.CreateBillerAsync(CreateBillerRequest(name: "eLeCtRoCo")),
+            BillerCatalogErrorKind.Conflict,
+            "Biller name already exists.");
+    }
+
+    [Fact]
+    public async Task Create_biller_translates_a_save_time_name_conflict()
+    {
+        var repository = new FakeBillerCatalogRepository
+        {
+            SaveChangesException = new BillerNameConflictException()
+        };
+        var service = CreateService(repository);
+
+        await AssertFailureAsync(
+            () => service.CreateBillerAsync(CreateBillerRequest(name: "ElectroCo")),
+            BillerCatalogErrorKind.Conflict,
+            "Biller name already exists.");
+    }
+
+    [Fact]
+    public async Task Create_biller_trims_only_ordinary_spaces_and_preserves_display_casing()
+    {
+        var repository = new FakeBillerCatalogRepository();
+        var service = CreateService(repository);
+
+        var result = await service.CreateBillerAsync(
+            CreateBillerRequest(name: " \tElectroCo\t "));
+
+        Assert.Equal("\tElectroCo\t", result.Name);
+        Assert.Equal("\tElectroCo\t", repository.LastNormalizedBillerName);
+    }
+
+    [Fact]
+    public async Task Replace_biller_rejects_a_duplicate_name_after_trimming_and_ignoring_case()
+    {
+        var repository = new FakeBillerCatalogRepository();
+        repository.Billers.Add(CreateBiller("ElectroCo", code: "ELECTRO"));
+        var biller = CreateBiller("AquaCo", code: "AQUA");
+        repository.Billers.Add(biller);
+        var service = CreateService(repository);
+
+        await AssertFailureAsync(
+            () => service.ReplaceBillerAsync(biller.Id, new UpdateBillerRequest
+            {
+                Code = "AQUA",
+                Name = " ELECTROCO ",
+                ServiceType = "Utility",
+                Protocol = "REST",
+                Status = "Active",
+                AdapterKey = "test"
+            }),
+            BillerCatalogErrorKind.Conflict,
+            "Another biller already uses this name.");
+    }
+
+    [Fact]
+    public async Task Replace_biller_translates_a_save_time_name_conflict()
+    {
+        var repository = new FakeBillerCatalogRepository
+        {
+            SaveChangesException = new BillerNameConflictException()
+        };
+        var biller = CreateBiller("AquaCo", code: "AQUA");
+        repository.Billers.Add(biller);
+        var service = CreateService(repository);
+
+        await AssertFailureAsync(
+            () => service.ReplaceBillerAsync(biller.Id, new UpdateBillerRequest
+            {
+                Code = "AQUA",
+                Name = "ElectroCo",
+                ServiceType = "Utility",
+                Protocol = "REST",
+                Status = "Active",
+                AdapterKey = "test"
+            }),
+            BillerCatalogErrorKind.Conflict,
+            "Another biller already uses this name.");
+    }
+
+    [Fact]
+    public async Task Patch_biller_rejects_a_duplicate_name_after_trimming_and_ignoring_case()
+    {
+        var repository = new FakeBillerCatalogRepository();
+        repository.Billers.Add(CreateBiller("ElectroCo", code: "ELECTRO"));
+        var biller = CreateBiller("AquaCo", code: "AQUA");
+        repository.Billers.Add(biller);
+        var service = CreateService(repository);
+
+        await AssertFailureAsync(
+            () => service.PatchBillerAsync(biller.Id, new UpdateBillerRequest { Name = " ELECTROCO " }),
+            BillerCatalogErrorKind.Conflict,
+            "Another biller already uses this name.");
+    }
+
+    [Fact]
+    public async Task Patch_biller_translates_a_save_time_name_conflict()
+    {
+        var repository = new FakeBillerCatalogRepository
+        {
+            SaveChangesException = new BillerNameConflictException()
+        };
+        var biller = CreateBiller("AquaCo", code: "AQUA");
+        repository.Billers.Add(biller);
+        var service = CreateService(repository);
+
+        await AssertFailureAsync(
+            () => service.PatchBillerAsync(biller.Id, new UpdateBillerRequest { Name = "ElectroCo" }),
+            BillerCatalogErrorKind.Conflict,
+            "Another biller already uses this name.");
+    }
+
+    [Fact]
+    public async Task Create_biller_requires_at_least_one_valid_initial_service()
+    {
+        var repository = new FakeBillerCatalogRepository();
+        var service = CreateService(repository);
+
+        await AssertFailureAsync(
+            () => service.CreateBillerAsync(CreateBillerRequest(services: [])),
+            BillerCatalogErrorKind.Validation,
+            "At least one service is required.");
+
+        await AssertFailureAsync(
+            () => service.CreateBillerAsync(CreateBillerRequest(services:
+            [
+                new CreateBillerServiceRequest { Name = "  ", MinAmount = 1m, MaxAmount = 10m }
+            ])),
+            BillerCatalogErrorKind.Validation,
+            "Service name is required.");
+
+        await AssertFailureAsync(
+            () => service.CreateBillerAsync(CreateBillerRequest(services:
+            [
+                new CreateBillerServiceRequest { Name = "Electricity", MinAmount = 1m, MaxAmount = 10m },
+                new CreateBillerServiceRequest { Name = "Water", MinAmount = 20m, MaxAmount = 10m }
+            ])),
+            BillerCatalogErrorKind.Validation,
+            "Invalid minimum or maximum amount.");
+
+        Assert.Empty(repository.Billers);
+        Assert.Empty(repository.Services);
+        Assert.Equal(0, repository.SaveChangesCount);
+    }
+
+    [Fact]
+    public async Task Create_biller_saves_initial_services_together_and_preserves_name_casing()
+    {
+        var repository = new FakeBillerCatalogRepository();
+        var service = CreateService(repository);
+
+        var result = await service.CreateBillerAsync(CreateBillerRequest(
+            name: " eLeCtRoCo ",
+            services:
+            [
+                new CreateBillerServiceRequest { Name = " Electricity ", MinAmount = 1m, MaxAmount = 500m },
+                new CreateBillerServiceRequest { Name = " Commercial ", MinAmount = 10m, MaxAmount = 1000m }
+            ]));
+
+        Assert.Equal("eLeCtRoCo", result.Name);
+        Assert.Single(repository.Billers);
+        Assert.Equal(2, repository.Services.Count);
+        Assert.All(repository.Services, initialService =>
+        {
+            Assert.Equal(result.Id, initialService.BillerId);
+            Assert.Equal("Active", initialService.Status);
+        });
+        Assert.Contains(repository.Services, initialService => initialService.Name == "Electricity");
+        Assert.Contains(repository.Services, initialService => initialService.Name == "Commercial");
+        Assert.Equal(1, repository.SaveChangesCount);
+    }
+
+    [Fact]
+    public async Task Create_biller_save_failure_leaves_no_persisted_biller_or_initial_services()
+    {
+        var databaseName = $"BillerCatalogCreateFailure-{Guid.NewGuid():N}";
+        var options = new DbContextOptionsBuilder<PayLinkDbContext>()
+            .UseInMemoryDatabase(databaseName)
+            .AddInterceptors(new RejectingSaveChangesInterceptor())
+            .Options;
+
+        await using (var dbContext = new PayLinkDbContext(options))
+        {
+            var repository = new BillerCatalogRepository(dbContext);
+            var service = CreateService(repository);
+
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                service.CreateBillerAsync(CreateBillerRequest()));
+        }
+
+        var verificationOptions = new DbContextOptionsBuilder<PayLinkDbContext>()
+            .UseInMemoryDatabase(databaseName)
+            .Options;
+        await using var verificationContext = new PayLinkDbContext(verificationOptions);
+        Assert.Empty(await verificationContext.Billers.ToListAsync());
+        Assert.Empty(await verificationContext.BillerServices.ToListAsync());
     }
 
     [Theory]
@@ -93,7 +303,16 @@ public sealed class BillerCatalogServiceTests
             ServiceType = " Utility ",
             Protocol = " rest ",
             Status = " active ",
-            AdapterKey = " water-adapter "
+            AdapterKey = " water-adapter ",
+            Services =
+            [
+                new CreateBillerServiceRequest
+                {
+                    Name = " Electricity ",
+                    MinAmount = 1m,
+                    MaxAmount = 1000m
+                }
+            ]
         });
 
         Assert.Equal("WATER", result.Code);
@@ -103,6 +322,46 @@ public sealed class BillerCatalogServiceTests
         Assert.Equal("Active", result.Status);
         Assert.Equal("water-adapter", result.AdapterKey);
         Assert.Single(repository.Billers);
+    }
+
+    [Fact]
+    public async Task Create_biller_without_status_saves_as_active()
+    {
+        var repository = new FakeBillerCatalogRepository();
+        var service = CreateService(repository);
+
+        var result = await service.CreateBillerAsync(new CreateBillerRequest
+        {
+            Code = "WATER",
+            Name = "Water",
+            ServiceType = "Utility",
+            Protocol = "REST",
+            AdapterKey = "water-adapter",
+            Services =
+            [
+                new CreateBillerServiceRequest
+                {
+                    Name = "Electricity",
+                    MinAmount = 1m,
+                    MaxAmount = 1000m
+                }
+            ]
+        });
+
+        Assert.Equal("Active", result.Status);
+        Assert.Equal("Active", Assert.Single(repository.Billers).Status);
+    }
+
+    [Fact]
+    public async Task Create_biller_with_inactive_status_still_saves_as_active()
+    {
+        var repository = new FakeBillerCatalogRepository();
+        var service = CreateService(repository);
+
+        var result = await service.CreateBillerAsync(CreateBillerRequest(status: "Inactive"));
+
+        Assert.Equal("Active", result.Status);
+        Assert.Equal("Active", Assert.Single(repository.Billers).Status);
     }
 
     [Fact]
@@ -191,7 +450,7 @@ public sealed class BillerCatalogServiceTests
         var result = await service.ReplaceBillerAsync(existing.Id, new UpdateBillerRequest
         {
             Code = " new ",
-            Name = " Updated ",
+            Name = " eLeCtRoCo ",
             ServiceType = " Utility ",
             Protocol = " soap ",
             Status = " inactive ",
@@ -199,7 +458,7 @@ public sealed class BillerCatalogServiceTests
         });
 
         Assert.Equal("NEW", result.Code);
-        Assert.Equal("Updated", result.Name);
+        Assert.Equal("eLeCtRoCo", result.Name);
         Assert.Equal("Utility", result.ServiceType);
         Assert.Equal("SOAP", result.Protocol);
         Assert.Equal("Inactive", result.Status);
@@ -226,9 +485,9 @@ public sealed class BillerCatalogServiceTests
 
         var result = await service.PatchBillerAsync(
             existing.Id,
-            new UpdateBillerRequest { Name = " Updated " });
+            new UpdateBillerRequest { Name = " eLeCtRoCo " });
 
-        Assert.Equal("Updated", result.Name);
+        Assert.Equal("eLeCtRoCo", result.Name);
         Assert.Equal("ORIGINAL", result.Code);
         Assert.Equal("REST", result.Protocol);
     }
@@ -741,6 +1000,29 @@ public sealed class BillerCatalogServiceTests
     }
 
     [Fact]
+    public async Task Get_required_fields_rejects_inactive_billers_and_services()
+    {
+        var repository = new FakeBillerCatalogRepository();
+        var inactiveBiller = CreateBiller("Inactive", "Inactive");
+        var serviceForInactiveBiller = CreateServiceEntity(inactiveBiller.Id, "Electricity");
+        var activeBiller = CreateBiller("Active");
+        var inactiveService = CreateServiceEntity(activeBiller.Id, "Water", "Inactive");
+        repository.Billers.AddRange(inactiveBiller, activeBiller);
+        repository.Services.AddRange(serviceForInactiveBiller, inactiveService);
+        var service = CreateService(repository);
+
+        await AssertFailureAsync(
+            () => service.GetRequiredFieldsAsync(inactiveBiller.Id, serviceForInactiveBiller.Id),
+            BillerCatalogErrorKind.Validation,
+            "This biller is currently inactive.");
+
+        await AssertFailureAsync(
+            () => service.GetRequiredFieldsAsync(activeBiller.Id, inactiveService.Id),
+            BillerCatalogErrorKind.Validation,
+            "This service is currently inactive.");
+    }
+
+    [Fact]
     public async Task Update_required_field_updates_values_and_rejects_duplicate_labels()
     {
         var repository = new FakeBillerCatalogRepository();
@@ -953,7 +1235,7 @@ public sealed class BillerCatalogServiceTests
         Assert.Equal(["CustomerInputs cannot be null."], result.Errors);
     }
 
-    private static IBillerCatalogService CreateService(FakeBillerCatalogRepository repository) =>
+    private static IBillerCatalogService CreateService(IBillerCatalogRepository repository) =>
         new BillerCatalogService(repository, new CustomerInputValidator());
 
     private static async Task AssertFailureAsync(
@@ -970,15 +1252,21 @@ public sealed class BillerCatalogServiceTests
     private static CreateBillerRequest CreateBillerRequest(
         string code = "WATER",
         string protocol = "REST",
-        string status = "Active") =>
+        string status = "Active",
+        string name = "Water",
+        List<CreateBillerServiceRequest>? services = null) =>
         new()
         {
             Code = code,
-            Name = "Water",
+            Name = name,
             ServiceType = "Utility",
             Protocol = protocol,
             Status = status,
-            AdapterKey = "test"
+            AdapterKey = "test",
+            Services = services ??
+            [
+                new CreateBillerServiceRequest { Name = "Electricity", MinAmount = 1m, MaxAmount = 1000m }
+            ]
         };
 
     private static Biller CreateBiller(
@@ -1034,9 +1322,13 @@ public sealed class BillerCatalogServiceTests
 
         public int SaveChangesCount { get; private set; }
 
+        public Exception? SaveChangesException { get; set; }
+
         public bool ApplyStatusFilter { get; set; } = true;
 
         public string? LastStatus { get; private set; }
+
+        public string? LastNormalizedBillerName { get; private set; }
 
         public CancellationToken LastCancellationToken { get; private set; }
 
@@ -1074,6 +1366,20 @@ public sealed class BillerCatalogServiceTests
             Task.FromResult(Billers.Any(biller =>
                 biller.Id != excludedBillerId &&
                 string.Equals(biller.Code, code, StringComparison.Ordinal)));
+
+        public Task<bool> BillerNameExistsAsync(
+            string normalizedName,
+            Guid? excludedBillerId = null,
+            CancellationToken cancellationToken = default)
+        {
+            LastNormalizedBillerName = normalizedName;
+            return Task.FromResult(Billers.Any(biller =>
+                biller.Id != excludedBillerId &&
+                string.Equals(
+                    biller.Name.Trim(' '),
+                    normalizedName,
+                    StringComparison.OrdinalIgnoreCase)));
+        }
 
         public Task<IReadOnlyList<BillerService>> GetBillerServicesAsync(
             Guid billerId,
@@ -1125,7 +1431,22 @@ public sealed class BillerCatalogServiceTests
         public Task SaveChangesAsync(CancellationToken cancellationToken = default)
         {
             SaveChangesCount++;
+            if (SaveChangesException is not null)
+            {
+                return Task.FromException(SaveChangesException);
+            }
+
             return Task.CompletedTask;
         }
+    }
+
+    private sealed class RejectingSaveChangesInterceptor : SaveChangesInterceptor
+    {
+        public override ValueTask<InterceptionResult<int>> SavingChangesAsync(
+            DbContextEventData eventData,
+            InterceptionResult<int> result,
+            CancellationToken cancellationToken = default) =>
+            ValueTask.FromException<InterceptionResult<int>>(
+                new InvalidOperationException("Simulated persistence failure."));
     }
 }

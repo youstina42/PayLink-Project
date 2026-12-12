@@ -9,4 +9,5 @@ public class CreateBillerRequest
     public string Protocol { get; set; } = string.Empty;
     public string Status { get; set; } = "Active";
     public string AdapterKey { get; set; } = string.Empty;
+    public List<CreateBillerServiceRequest> Services { get; set; } = [];
 }

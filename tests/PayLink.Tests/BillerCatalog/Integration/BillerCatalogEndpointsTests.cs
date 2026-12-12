@@ -9,14 +9,14 @@ namespace PayLink.Tests.BillerCatalog.Integration;
 public sealed class BillerCatalogEndpointsTests
 {
     [Fact]
-    public async Task Get_billers_filters_status_case_insensitively_and_orders_by_name()
+    public async Task Get_billers_returns_only_active_billers_and_orders_by_name()
     {
         await using var host = await BillerCatalogTestHost.CreateAsync();
         await host.AddBillerAsync("Zulu", "Active");
         await host.AddBillerAsync("Alpha", "ACTIVE");
         await host.AddBillerAsync("Inactive", "Inactive");
 
-        using var response = await host.Client.GetAsync("/api/billers?status=active");
+        using var response = await host.Client.GetAsync("/api/billers");
         using var body = await ReadJsonAsync(response);
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
@@ -27,30 +27,37 @@ public sealed class BillerCatalogEndpointsTests
     }
 
     [Fact]
-    public async Task Get_billers_ignores_blank_status_and_returns_empty_for_unknown_status()
+    public async Task Get_billers_does_not_allow_status_query_to_reveal_inactive_billers()
     {
         await using var host = await BillerCatalogTestHost.CreateAsync();
         await host.AddBillerAsync("Zulu", "Active");
         await host.AddBillerAsync("Alpha", "Active");
         await host.AddBillerAsync("Inactive", "Inactive");
 
-        foreach (var query in new[] { "", "?status=", "?status=%20%20" })
+        foreach (var query in new[] { "", "?status=", "?status=%20%20", "?status=Inactive", "?status=Unknown" })
         {
             using var response = await host.Client.GetAsync($"/api/billers{query}");
             using var body = await ReadJsonAsync(response);
 
             Assert.Equal(HttpStatusCode.OK, response.StatusCode);
             Assert.Equal(
-                ["Alpha", "Inactive", "Zulu"],
+                ["Alpha", "Zulu"],
                 body.RootElement.EnumerateArray()
                     .Select(item => item.GetProperty("name").GetString()));
         }
+    }
 
-        using var invalidResponse = await host.Client.GetAsync("/api/billers?status=Unknown");
-        using var invalidBody = await ReadJsonAsync(invalidResponse);
+    [Fact]
+    public async Task Get_billers_returns_an_empty_list_when_no_biller_is_active()
+    {
+        await using var host = await BillerCatalogTestHost.CreateAsync();
+        await host.AddBillerAsync("Inactive", "Inactive");
 
-        Assert.Equal(HttpStatusCode.OK, invalidResponse.StatusCode);
-        Assert.Empty(invalidBody.RootElement.EnumerateArray());
+        using var response = await host.Client.GetAsync("/api/billers");
+        using var body = await ReadJsonAsync(response);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Empty(body.RootElement.EnumerateArray());
     }
 
     [Fact]
@@ -70,10 +77,12 @@ public sealed class BillerCatalogEndpointsTests
         Assert.Equal("Biller not found.", missingBody.RootElement.GetProperty("message").GetString());
     }
 
-    [Fact]
+    [SqlServerIntegrationFact]
     public async Task Post_biller_normalizes_fields_and_returns_created_location()
     {
-        await using var host = await BillerCatalogTestHost.CreateAsync();
+        await using var database = await IsolatedSqlServerDatabase.CreateAsync();
+        await using var host = await BillerCatalogTestHost.CreateAsync(
+            database.Context.Database.GetConnectionString());
         var request = new
         {
             code = " water ",
@@ -81,7 +90,11 @@ public sealed class BillerCatalogEndpointsTests
             serviceType = " Utility ",
             protocol = " rest ",
             status = " active ",
-            adapterKey = " water-adapter "
+            adapterKey = " water-adapter ",
+            services = new[]
+            {
+                new { name = " Electricity ", minAmount = 1m, maxAmount = 1000m }
+            }
         };
 
         using var response = await host.Client.PostAsJsonAsync("/api/billers", request);
@@ -96,10 +109,84 @@ public sealed class BillerCatalogEndpointsTests
         Assert.Equal("Active", body.RootElement.GetProperty("status").GetString());
         Assert.Equal("water-adapter", body.RootElement.GetProperty("adapterKey").GetString());
 
+        await using (var dbContext = host.CreateDbContext())
+        {
+            var createdServices = await dbContext.BillerServices
+                .Where(service => service.BillerId == Guid.Parse(id!))
+                .ToListAsync();
+            Assert.Single(createdServices);
+            Assert.Equal("Electricity", createdServices[0].Name);
+        }
+
         using var duplicateResponse = await host.Client.PostAsJsonAsync("/api/billers", request);
         using var duplicateBody = await ReadJsonAsync(duplicateResponse);
         Assert.Equal(HttpStatusCode.Conflict, duplicateResponse.StatusCode);
         Assert.Equal("Biller code already exists.", duplicateBody.RootElement.GetProperty("message").GetString());
+    }
+
+    [SqlServerIntegrationFact]
+    public async Task Post_biller_rejects_a_duplicate_name_ignoring_case_and_surrounding_whitespace()
+    {
+        await using var database = await IsolatedSqlServerDatabase.CreateAsync();
+        await using var host = await BillerCatalogTestHost.CreateAsync(
+            database.Context.Database.GetConnectionString());
+        await host.AddBillerAsync("ElectroCo");
+
+        using var response = await host.Client.PostAsJsonAsync("/api/billers", new
+        {
+            code = "ELECTRO-ALIAS",
+            name = "  eLeCtRoCo  ",
+            serviceType = "Utility",
+            protocol = "REST",
+            status = "Active",
+            adapterKey = "electroco",
+            services = new[] { new { name = "Electricity", minAmount = 1m, maxAmount = 1000m } }
+        });
+        using var body = await ReadJsonAsync(response);
+
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+        Assert.Equal("Biller name already exists.", body.RootElement.GetProperty("message").GetString());
+    }
+
+    [Fact]
+    public async Task Post_biller_rejects_missing_or_empty_initial_services_without_saving()
+    {
+        await using var host = await BillerCatalogTestHost.CreateAsync();
+
+        using (var missingServicesResponse = await host.Client.PostAsJsonAsync("/api/billers", new
+        {
+            code = $"WATER-{Guid.NewGuid():N}",
+            name = "Water",
+            serviceType = "Utility",
+            protocol = "REST",
+            status = "Active",
+            adapterKey = "water"
+        }))
+        using (var missingServicesBody = await ReadJsonAsync(missingServicesResponse))
+        {
+            Assert.Equal(HttpStatusCode.BadRequest, missingServicesResponse.StatusCode);
+            Assert.Equal("At least one service is required.", missingServicesBody.RootElement.GetProperty("message").GetString());
+        }
+
+        using (var emptyServicesResponse = await host.Client.PostAsJsonAsync("/api/billers", new
+        {
+            code = $"WATER-{Guid.NewGuid():N}",
+            name = "Water",
+            serviceType = "Utility",
+            protocol = "REST",
+            status = "Active",
+            adapterKey = "water",
+            services = Array.Empty<object>()
+        }))
+        using (var emptyServicesBody = await ReadJsonAsync(emptyServicesResponse))
+        {
+            Assert.Equal(HttpStatusCode.BadRequest, emptyServicesResponse.StatusCode);
+            Assert.Equal("At least one service is required.", emptyServicesBody.RootElement.GetProperty("message").GetString());
+        }
+
+        await using var dbContext = host.CreateDbContext();
+        Assert.Empty(await dbContext.Billers.ToListAsync());
+        Assert.Empty(await dbContext.BillerServices.ToListAsync());
     }
 
     [Fact]
@@ -116,16 +203,27 @@ public sealed class BillerCatalogEndpointsTests
 
         using var protocolResponse = await host.Client.PostAsJsonAsync(
             "/api/billers",
-            new { code = "WATER", name = "Water", serviceType = "Utility", protocol = "HTTP", status = "Active", adapterKey = "test" });
+            new
+            {
+                code = "WATER",
+                name = "Water",
+                serviceType = "Utility",
+                protocol = "HTTP",
+                status = "Active",
+                adapterKey = "test",
+                services = new[] { new { name = "Electricity", minAmount = 1m, maxAmount = 1000m } }
+            });
         using var protocolBody = await ReadJsonAsync(protocolResponse);
         Assert.Equal(HttpStatusCode.BadRequest, protocolResponse.StatusCode);
         Assert.Equal("Protocol must be REST, SOAP, or BATCH.", protocolBody.RootElement.GetProperty("message").GetString());
     }
 
-    [Fact]
+    [SqlServerIntegrationFact]
     public async Task Put_biller_requires_all_fields_and_updates_the_existing_biller()
     {
-        await using var host = await BillerCatalogTestHost.CreateAsync();
+        await using var database = await IsolatedSqlServerDatabase.CreateAsync();
+        await using var host = await BillerCatalogTestHost.CreateAsync(
+            database.Context.Database.GetConnectionString());
         var biller = await host.AddBillerAsync();
 
         using var invalidResponse = await host.Client.PutAsJsonAsync(
@@ -147,10 +245,12 @@ public sealed class BillerCatalogEndpointsTests
         Assert.Equal("Inactive", body.RootElement.GetProperty("status").GetString());
     }
 
-    [Fact]
+    [SqlServerIntegrationFact]
     public async Task Patch_biller_updates_only_provided_fields_and_rejects_an_empty_patch()
     {
-        await using var host = await BillerCatalogTestHost.CreateAsync();
+        await using var database = await IsolatedSqlServerDatabase.CreateAsync();
+        await using var host = await BillerCatalogTestHost.CreateAsync(
+            database.Context.Database.GetConnectionString());
         var biller = await host.AddBillerAsync(name: "Original", code: "ORIGINAL");
 
         using var response = await host.Client.PatchAsJsonAsync(
@@ -400,6 +500,30 @@ public sealed class BillerCatalogEndpointsTests
         using var missingBody = await ReadJsonAsync(missingResponse);
         Assert.Equal(HttpStatusCode.NotFound, missingResponse.StatusCode);
         Assert.Equal("Service not found for this biller.", missingBody.RootElement.GetProperty("message").GetString());
+    }
+
+    [Fact]
+    public async Task Get_required_fields_rejects_inactive_billers_and_services()
+    {
+        await using var host = await BillerCatalogTestHost.CreateAsync();
+        var inactiveBiller = await host.AddBillerAsync(status: "Inactive");
+        var serviceForInactiveBiller = await host.AddServiceAsync(inactiveBiller.Id);
+        await host.AddRequiredFieldAsync(serviceForInactiveBiller.Id);
+        var activeBiller = await host.AddBillerAsync();
+        var inactiveService = await host.AddServiceAsync(activeBiller.Id, status: "Inactive");
+        await host.AddRequiredFieldAsync(inactiveService.Id);
+
+        using var inactiveBillerResponse = await host.Client.GetAsync(
+            $"/api/billers/{inactiveBiller.Id}/services/{serviceForInactiveBiller.Id}/required-fields");
+        using var inactiveBillerBody = await ReadJsonAsync(inactiveBillerResponse);
+        Assert.Equal(HttpStatusCode.BadRequest, inactiveBillerResponse.StatusCode);
+        Assert.Equal("This biller is currently inactive.", inactiveBillerBody.RootElement.GetProperty("message").GetString());
+
+        using var inactiveServiceResponse = await host.Client.GetAsync(
+            $"/api/billers/{activeBiller.Id}/services/{inactiveService.Id}/required-fields");
+        using var inactiveServiceBody = await ReadJsonAsync(inactiveServiceResponse);
+        Assert.Equal(HttpStatusCode.BadRequest, inactiveServiceResponse.StatusCode);
+        Assert.Equal("This service is currently inactive.", inactiveServiceBody.RootElement.GetProperty("message").GetString());
     }
 
     [Fact]

@@ -29,6 +29,13 @@ public sealed class EfAccountsAndWalletRepository : IAccountsAndWalletRepository
         Func<CancellationToken, Task<T>> operation,
         CancellationToken cancellationToken = default)
     {
+        if (_dbContext.Database.CurrentTransaction is not null)
+        {
+            var result = await operation(cancellationToken);
+            await SaveChangesAsync(cancellationToken);
+            return result;
+        }
+
         if (IsInMemoryProvider())
         {
             var inMemoryResult = await operation(cancellationToken);

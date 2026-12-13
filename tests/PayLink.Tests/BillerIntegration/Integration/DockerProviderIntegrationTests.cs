@@ -90,7 +90,7 @@ public sealed class DockerProviderIntegrationTests
     }
 
     [DockerProviderIntegrationFact]
-    public async Task TopUpNet_mock_delivers_signed_callback_to_api_and_receives_fail_closed_response()
+    public async Task TopUpNet_mock_unknown_payment_callback_receives_temporary_failure()
     {
         var callbackUrl = Environment.GetEnvironmentVariable("PAYLINK_TOPUPNET_CALLBACK_URL")
             ?? "http://host.docker.internal:8080/api/biller-callbacks/topupnet";

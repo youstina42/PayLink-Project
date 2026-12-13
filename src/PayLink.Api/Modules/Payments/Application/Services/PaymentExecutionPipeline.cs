@@ -1,5 +1,9 @@
 using System.Text.Json;
+using System.Data;
+using System.Globalization;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using PayLink.Api.Data;
 using PayLink.Api.Modules.AccountsAndWallet.Application.DTOs;
@@ -11,6 +15,7 @@ using PayLink.Api.Modules.Payments.Application.Configuration;
 using PayLink.Api.Modules.Payments.Application.DTOs;
 using PayLink.Api.Modules.Payments.Application.Interfaces;
 using PayLink.Api.Modules.Payments.Domain;
+using PayLink.Api.Modules.Payments.Infrastructure;
 
 namespace PayLink.Api.Modules.Payments.Application.Services;
 
@@ -45,9 +50,17 @@ namespace PayLink.Api.Modules.Payments.Application.Services;
 /// cannot follow an approved transition, so its hold is retained and a clear
 /// blocker is surfaced instead of faking a failure or a dispatch.
 /// </summary>
-public sealed class PaymentExecutionPipeline : IPaymentExecutionPipeline
+public sealed class PaymentExecutionPipeline : IPaymentExecutionPipeline, IPaymentRetryExecutor
 {
     private const string Currency = "EGP";
+    private static readonly TimeSpan[] RetryDelays =
+    [
+        TimeSpan.FromMinutes(1),
+        TimeSpan.FromMinutes(5),
+        TimeSpan.FromMinutes(15)
+    ];
+    private static readonly TimeSpan DefaultRetryClaimLease = TimeSpan.FromMinutes(2);
+    private static readonly TimeSpan DefaultRetryClaimRenewalInterval = TimeSpan.FromSeconds(30);
 
     private readonly PayLinkDbContext _dbContext;
     private readonly IAccountsAndWalletService _walletService;
@@ -57,6 +70,9 @@ public sealed class PaymentExecutionPipeline : IPaymentExecutionPipeline
     private readonly IPaymentActorScopeFactory _actorScopes;
     private readonly TimeProvider _timeProvider;
     private readonly PaymentsOptions _options;
+    private readonly IServiceScopeFactory _scopeFactory;
+    private readonly TimeSpan _retryClaimLease;
+    private readonly TimeSpan _retryClaimRenewalInterval;
 
     public PaymentExecutionPipeline(
         PayLinkDbContext dbContext,
@@ -66,7 +82,35 @@ public sealed class PaymentExecutionPipeline : IPaymentExecutionPipeline
         IPaymentSystemActorProvider systemActorProvider,
         IPaymentActorScopeFactory actorScopes,
         TimeProvider timeProvider,
-        IOptions<PaymentsOptions> options)
+        IOptions<PaymentsOptions> options,
+        IServiceScopeFactory scopeFactory)
+        : this(
+            dbContext,
+            walletService,
+            feesService,
+            adapterRegistry,
+            systemActorProvider,
+            actorScopes,
+            timeProvider,
+            options,
+            scopeFactory,
+            DefaultRetryClaimLease,
+            DefaultRetryClaimRenewalInterval)
+    {
+    }
+
+    internal PaymentExecutionPipeline(
+        PayLinkDbContext dbContext,
+        IAccountsAndWalletService walletService,
+        IFeesAndCommissionsService feesService,
+        IBillerAdapterRegistry adapterRegistry,
+        IPaymentSystemActorProvider systemActorProvider,
+        IPaymentActorScopeFactory actorScopes,
+        TimeProvider timeProvider,
+        IOptions<PaymentsOptions> options,
+        IServiceScopeFactory scopeFactory,
+        TimeSpan retryClaimLease,
+        TimeSpan retryClaimRenewalInterval)
     {
         _dbContext = dbContext ?? throw new ArgumentNullException(nameof(dbContext));
         _walletService = walletService ?? throw new ArgumentNullException(nameof(walletService));
@@ -76,6 +120,16 @@ public sealed class PaymentExecutionPipeline : IPaymentExecutionPipeline
         _actorScopes = actorScopes ?? throw new ArgumentNullException(nameof(actorScopes));
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
         _options = options?.Value ?? throw new ArgumentNullException(nameof(options));
+        _scopeFactory = scopeFactory ?? throw new ArgumentNullException(nameof(scopeFactory));
+        if (retryClaimLease <= TimeSpan.Zero ||
+            retryClaimRenewalInterval <= TimeSpan.Zero ||
+            retryClaimRenewalInterval >= retryClaimLease)
+        {
+            throw new ArgumentOutOfRangeException(nameof(retryClaimLease));
+        }
+
+        _retryClaimLease = retryClaimLease;
+        _retryClaimRenewalInterval = retryClaimRenewalInterval;
     }
 
     public async Task ExecuteAsync(
@@ -113,6 +167,196 @@ public sealed class PaymentExecutionPipeline : IPaymentExecutionPipeline
             default:
                 break;
         }
+    }
+
+    public async Task RetryAsync(
+        Guid retryAttemptId,
+        CancellationToken cancellationToken = default)
+    {
+        if (retryAttemptId == Guid.Empty)
+        {
+            throw new ArgumentException("A retry attempt id is required.", nameof(retryAttemptId));
+        }
+
+        var initialAttempt = await _dbContext.RetryAttempts
+            .AsNoTracking()
+            .SingleOrDefaultAsync(attempt => attempt.Id == retryAttemptId, cancellationToken)
+            ?? throw new InvalidOperationException("The retry attempt does not exist.");
+        if (initialAttempt.ExecutedAt is not null || initialAttempt.ScheduledAt > Now)
+        {
+            return;
+        }
+
+        var claim = await TryClaimRetryAsync(initialAttempt, cancellationToken);
+        if (claim is null)
+        {
+            return;
+        }
+
+        using var leaseCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var leaseRenewal = MaintainRetryClaimAsync(
+            retryAttemptId,
+            claim,
+            leaseCancellation);
+
+        try
+        {
+            await ExecuteClaimedRetryAsync(
+                retryAttemptId,
+                claim,
+                leaseCancellation.Token,
+                cancellationToken);
+        }
+        catch (OperationCanceledException) when (
+            leaseCancellation.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        {
+            // The claim was lost to another worker; the stale worker must not apply
+            // its biller result or mark the retry as executed.
+        }
+        finally
+        {
+            leaseCancellation.Cancel();
+            try
+            {
+                await leaseRenewal;
+            }
+            catch (OperationCanceledException) when (leaseCancellation.IsCancellationRequested)
+            {
+            }
+        }
+    }
+
+    private async Task ExecuteClaimedRetryAsync(
+        Guid retryAttemptId,
+        RetryClaim claim,
+        CancellationToken leaseToken,
+        CancellationToken cancellationToken)
+    {
+        _dbContext.ChangeTracker.Clear();
+        var attempt = await _dbContext.RetryAttempts
+            .SingleAsync(candidate => candidate.Id == retryAttemptId, leaseToken);
+        var payment = await LoadPaymentAsync(attempt.PaymentId, leaseToken);
+        if (!string.Equals(payment.State, PaymentStates.Unknown, StringComparison.Ordinal))
+        {
+            await FinishRetryAsync(
+                attempt.Id,
+                claim.Token,
+                "PAYMENT_ALREADY_RESOLVED",
+                retryAgain: false,
+                leaseToken);
+            return;
+        }
+
+        BillerDispatchResult result;
+        try
+        {
+            var availability = await ResolveBillerAsync(payment, leaseToken);
+            var adapter = availability.AdapterKey is null
+                ? null
+                : _adapterRegistry.Resolve(availability.AdapterKey);
+            if (availability.ErrorCode is not null || adapter is null)
+            {
+                result = BillerDispatchResult.Unknown(
+                    availability.ErrorCode ?? "ADAPTER_NOT_CONFIGURED",
+                    availability.Error ?? "The biller adapter is unavailable.");
+            }
+            else
+            {
+                var request = new BillerDispatchRequest(
+                    payment.Id,
+                    payment.Reference,
+                    payment.ServiceId,
+                    availability.AdapterKey!,
+                    payment.Amount,
+                    payment.Total,
+                    Currency,
+                    await LoadBillerInputsAsync(payment, leaseToken));
+
+                if (!await IsRetryClaimOwnerAsync(attempt.Id, claim.Token, leaseToken))
+                {
+                    return;
+                }
+
+                using var timeout = new CancellationTokenSource(_options.BillerTimeout);
+                using var linked = CancellationTokenSource.CreateLinkedTokenSource(
+                    leaseToken,
+                    timeout.Token);
+
+                try
+                {
+                    result = await adapter.SendAsync(request, linked.Token)
+                        ?? BillerDispatchResult.Unknown(
+                            "BILLER_NO_RESPONSE",
+                            "The biller adapter returned no result.");
+                }
+                catch (OperationCanceledException) when (
+                    timeout.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+                {
+                    result = BillerDispatchResult.Unknown(
+                        "BILLER_TIMEOUT",
+                        $"The biller did not respond within {_options.BillerTimeout.TotalSeconds:0} seconds.");
+                }
+                catch (OperationCanceledException) when (
+                    leaseToken.IsCancellationRequested || cancellationToken.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception exception)
+                {
+                    result = BillerDispatchResult.Unknown("BILLER_ERROR", exception.Message);
+                }
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (OperationCanceledException) when (leaseToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception exception)
+        {
+            result = BillerDispatchResult.Unknown("BILLER_RETRY_ERROR", exception.Message);
+        }
+
+        if (!await IsRetryClaimOwnerAsync(attempt.Id, claim.Token, leaseToken))
+        {
+            return;
+        }
+
+        var actor = await _systemActorProvider.GetAsync(leaseToken);
+        using var actorScope = _actorScopes.BeginSystemActor(actor.UserId, actor.Role);
+        switch (result.Status)
+        {
+            case BillerDispatchStatus.Succeeded:
+                await CompleteAsync(attempt.PaymentId, result, actor, leaseToken);
+                break;
+            case BillerDispatchStatus.Failed:
+                await FailAndRefundAsync(
+                    attempt.PaymentId,
+                    actor,
+                    result.ErrorCode ?? "BILLER_REFUSED",
+                    result.Message ?? "The biller refused the payment.",
+                    result.RawResponse,
+                    leaseToken);
+                break;
+            case BillerDispatchStatus.Unknown:
+                await MarkUnknownAsync(
+                    attempt.PaymentId,
+                    result.ErrorCode ?? "BILLER_UNKNOWN",
+                    result.Message ?? "The biller returned an unknown outcome.",
+                    leaseToken,
+                    awaitingReconciliation: attempt.AttemptNo >= RetryDelays.Length);
+                break;
+        }
+
+        await FinishRetryAsync(
+            attempt.Id,
+            claim.Token,
+            result.ErrorCode ?? result.Status.ToString().ToUpperInvariant(),
+            retryAgain: result.Status == BillerDispatchStatus.Unknown,
+            leaseToken);
     }
 
     private async Task ExecuteInitiatedAsync(
@@ -416,6 +660,14 @@ public sealed class PaymentExecutionPipeline : IPaymentExecutionPipeline
         PaymentSystemActor actor,
         CancellationToken cancellationToken)
     {
+        using var paymentGate = await PaymentConcurrencyGate.AcquireAsync(paymentId, cancellationToken);
+        await using var transaction = await BeginPaymentTransactionAsync(cancellationToken);
+        var payment = await LoadPaymentForUpdateAsync(paymentId, cancellationToken);
+        if (payment.State is not (PaymentStates.SentToBiller or PaymentStates.Unknown))
+        {
+            return;
+        }
+
         await TransitionAsync(
             paymentId,
             PaymentState.Completed,
@@ -429,6 +681,11 @@ public sealed class PaymentExecutionPipeline : IPaymentExecutionPipeline
                 PaymentOutcome.ConfirmedSuccess,
                 "The biller confirmed the payment."),
             cancellationToken);
+
+        if (transaction is not null)
+        {
+            await transaction.CommitAsync(cancellationToken);
+        }
 
         await TryProcessAgentCommissionAsync(paymentId, cancellationToken);
     }
@@ -540,6 +797,14 @@ public sealed class PaymentExecutionPipeline : IPaymentExecutionPipeline
         string? rawResponse,
         CancellationToken cancellationToken)
     {
+        using var paymentGate = await PaymentConcurrencyGate.AcquireAsync(paymentId, cancellationToken);
+        await using var transaction = await BeginPaymentTransactionAsync(cancellationToken);
+        var payment = await LoadPaymentForUpdateAsync(paymentId, cancellationToken);
+        if (payment.State is not (PaymentStates.SentToBiller or PaymentStates.Unknown))
+        {
+            return;
+        }
+
         await TransitionAsync(
             paymentId,
             PaymentState.Failed,
@@ -561,21 +826,284 @@ public sealed class PaymentExecutionPipeline : IPaymentExecutionPipeline
             PaymentState.Refunded,
             cancellationToken,
             billerResponse: "Held funds released to the customer.");
+
+        if (transaction is not null)
+        {
+            await transaction.CommitAsync(cancellationToken);
+        }
     }
 
     private async Task MarkUnknownAsync(
         Guid paymentId,
         string errorCode,
         string reason,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool awaitingReconciliation = false)
     {
+        using var paymentGate = await PaymentConcurrencyGate.AcquireAsync(paymentId, cancellationToken);
+        await using var transaction = await BeginPaymentTransactionAsync(cancellationToken);
+        var payment = await LoadPaymentForUpdateAsync(paymentId, cancellationToken);
+        if (payment.State is not (PaymentStates.SentToBiller or PaymentStates.Unknown))
+        {
+            return;
+        }
+
+        if (string.Equals(payment.State, PaymentStates.SentToBiller, StringComparison.Ordinal))
+        {
+            _dbContext.RetryAttempts.Add(new RetryAttempt
+            {
+                Id = Guid.NewGuid(),
+                PaymentId = paymentId,
+                AttemptNo = 1,
+                ScheduledAt = Now.Add(RetryDelays[0])
+            });
+        }
+
         await TransitionAsync(
             paymentId,
             PaymentState.Unknown,
             cancellationToken,
             billerResponse: reason,
             errorCode: errorCode,
-            awaitingReconciliation: true);
+            awaitingReconciliation: awaitingReconciliation);
+
+        if (transaction is not null)
+        {
+            await transaction.CommitAsync(cancellationToken);
+        }
+    }
+
+    private async Task<RetryClaim?> TryClaimRetryAsync(
+        RetryAttempt attempt,
+        CancellationToken cancellationToken)
+    {
+        if (attempt.AttemptNo is < 1 or > 3)
+        {
+            throw new InvalidOperationException("The payment retry attempt number is invalid.");
+        }
+
+        if (attempt.Result is not null &&
+            (!TryParseRetryClaim(attempt.Result, out _, out var currentLeaseUntil) ||
+             currentLeaseUntil > _timeProvider.GetUtcNow()))
+        {
+            return null;
+        }
+
+        var claimToken = Guid.NewGuid().ToString("N");
+        var claim = new RetryClaim(
+            claimToken,
+            CreateRetryClaimValue(claimToken, _timeProvider.GetUtcNow().Add(_retryClaimLease)));
+        using var paymentGate = await PaymentConcurrencyGate.AcquireAsync(
+            attempt.PaymentId,
+            cancellationToken);
+
+        if (IsInMemoryProvider())
+        {
+            var current = await _dbContext.RetryAttempts
+                .SingleAsync(candidate => candidate.Id == attempt.Id, cancellationToken);
+            if (current.ExecutedAt is not null ||
+                current.ScheduledAt > Now ||
+                !string.Equals(current.Result, attempt.Result, StringComparison.Ordinal))
+            {
+                return null;
+            }
+
+            current.Result = claim.Value;
+            await _dbContext.SaveChangesAsync(cancellationToken);
+            return claim;
+        }
+
+        var updated = await _dbContext.RetryAttempts
+            .Where(candidate => candidate.Id == attempt.Id &&
+                                candidate.ExecutedAt == null &&
+                                candidate.ScheduledAt <= Now &&
+                                candidate.Result == attempt.Result)
+            .ExecuteUpdateAsync(
+                setters => setters.SetProperty(candidate => candidate.Result, claim.Value),
+                cancellationToken);
+        return updated == 1 ? claim : null;
+    }
+
+    private async Task MaintainRetryClaimAsync(
+        Guid retryAttemptId,
+        RetryClaim claim,
+        CancellationTokenSource leaseCancellation)
+    {
+        try
+        {
+            while (true)
+            {
+                var leaseToken = leaseCancellation.Token;
+                await Task.Delay(_retryClaimRenewalInterval, leaseToken);
+                var renewedValue = CreateRetryClaimValue(
+                    claim.Token,
+                    _timeProvider.GetUtcNow().Add(_retryClaimLease));
+
+                using var scope = _scopeFactory.CreateScope();
+                var dbContext = scope.ServiceProvider.GetRequiredService<PayLinkDbContext>();
+                int updated;
+                if (IsInMemoryProvider(dbContext))
+                {
+                    var attempt = await dbContext.RetryAttempts
+                        .SingleAsync(candidate => candidate.Id == retryAttemptId, leaseToken);
+                    if (attempt.ExecutedAt is not null ||
+                        !IsRetryClaimOwnedBy(attempt.Result, claim.Token, _timeProvider.GetUtcNow()))
+                    {
+                        leaseCancellation.Cancel();
+                        return;
+                    }
+
+                    attempt.Result = renewedValue;
+                    updated = await dbContext.SaveChangesAsync(leaseToken);
+                }
+                else
+                {
+                    updated = await dbContext.RetryAttempts
+                        .Where(attempt => attempt.Id == retryAttemptId &&
+                                          attempt.ExecutedAt == null &&
+                                          attempt.Result == claim.Value)
+                        .ExecuteUpdateAsync(
+                            setters => setters.SetProperty(attempt => attempt.Result, renewedValue),
+                            leaseToken);
+                }
+
+                if (updated != 1)
+                {
+                    leaseCancellation.Cancel();
+                    return;
+                }
+
+                claim.Value = renewedValue;
+            }
+        }
+        catch
+        {
+            leaseCancellation.Cancel();
+            throw;
+        }
+    }
+
+    private async Task<bool> IsRetryClaimOwnerAsync(
+        Guid retryAttemptId,
+        string claimToken,
+        CancellationToken cancellationToken)
+    {
+        using var scope = _scopeFactory.CreateScope();
+        var dbContext = scope.ServiceProvider.GetRequiredService<PayLinkDbContext>();
+        var attempt = await dbContext.RetryAttempts
+            .AsNoTracking()
+            .SingleOrDefaultAsync(candidate => candidate.Id == retryAttemptId, cancellationToken);
+
+        return attempt is not null &&
+            attempt.ExecutedAt is null &&
+            IsRetryClaimOwnedBy(attempt.Result, claimToken, _timeProvider.GetUtcNow());
+    }
+
+    private async Task FinishRetryAsync(
+        Guid retryAttemptId,
+        string claimToken,
+        string result,
+        bool retryAgain,
+        CancellationToken cancellationToken)
+    {
+        var initial = await _dbContext.RetryAttempts
+            .AsNoTracking()
+            .SingleAsync(attempt => attempt.Id == retryAttemptId, cancellationToken);
+
+        using var paymentGate = await PaymentConcurrencyGate.AcquireAsync(
+            initial.PaymentId,
+            cancellationToken);
+        await using var transaction = await BeginPaymentTransactionAsync(cancellationToken);
+        _dbContext.ChangeTracker.Clear();
+        var payment = await LoadPaymentForUpdateAsync(initial.PaymentId, cancellationToken);
+        var attempt = await LoadRetryAttemptForUpdateAsync(retryAttemptId, cancellationToken);
+
+        if (attempt.ExecutedAt is not null ||
+            !IsRetryClaimOwnedBy(attempt.Result, claimToken, _timeProvider.GetUtcNow()))
+        {
+            return;
+        }
+
+        attempt.ExecutedAt = Now;
+        attempt.Result = result;
+        if (string.Equals(payment.State, PaymentStates.Unknown, StringComparison.Ordinal))
+        {
+            if (!retryAgain || attempt.AttemptNo == RetryDelays.Length)
+            {
+                payment.AwaitingReconciliation = true;
+                payment.UpdatedAt = Now;
+            }
+            else
+            {
+                var nextAttemptNo = attempt.AttemptNo + 1;
+                var nextExists = await _dbContext.RetryAttempts.AnyAsync(
+                    candidate => candidate.PaymentId == payment.Id &&
+                                 candidate.AttemptNo == nextAttemptNo,
+                    cancellationToken);
+                if (!nextExists)
+                {
+                    _dbContext.RetryAttempts.Add(new RetryAttempt
+                    {
+                        Id = Guid.NewGuid(),
+                        PaymentId = payment.Id,
+                        AttemptNo = nextAttemptNo,
+                        ScheduledAt = Now.Add(RetryDelays[attempt.AttemptNo])
+                    });
+                }
+            }
+        }
+
+        await _dbContext.SaveChangesAsync(cancellationToken);
+        if (transaction is not null)
+        {
+            await transaction.CommitAsync(cancellationToken);
+        }
+    }
+
+    private async Task<RetryAttempt> LoadRetryAttemptForUpdateAsync(
+        Guid retryAttemptId,
+        CancellationToken cancellationToken)
+    {
+        if (IsInMemoryProvider())
+        {
+            return await _dbContext.RetryAttempts
+                .SingleAsync(attempt => attempt.Id == retryAttemptId, cancellationToken);
+        }
+
+        return await _dbContext.RetryAttempts
+            .FromSqlInterpolated(
+                $"SELECT * FROM [RETRY_ATTEMPTS] WITH (UPDLOCK, ROWLOCK) WHERE [Id] = {retryAttemptId}")
+            .SingleAsync(cancellationToken);
+    }
+
+    private Task<IDbContextTransaction?> BeginPaymentTransactionAsync(
+        CancellationToken cancellationToken)
+    {
+        if (IsInMemoryProvider() || _dbContext.Database.CurrentTransaction is not null)
+        {
+            return Task.FromResult<IDbContextTransaction?>(null);
+        }
+
+        return BeginTransactionAsync(cancellationToken);
+
+        async Task<IDbContextTransaction?> BeginTransactionAsync(CancellationToken token) =>
+            await _dbContext.Database.BeginTransactionAsync(IsolationLevel.Serializable, token);
+    }
+
+    private async Task<Payment> LoadPaymentForUpdateAsync(
+        Guid paymentId,
+        CancellationToken cancellationToken)
+    {
+        if (IsInMemoryProvider())
+        {
+            return await _dbContext.Payments
+                .SingleAsync(candidate => candidate.Id == paymentId, cancellationToken);
+        }
+
+        return await _dbContext.Payments
+            .FromSqlInterpolated(
+                $"SELECT * FROM [PAYMENTS] WITH (UPDLOCK, ROWLOCK) WHERE [Id] = {paymentId}")
+            .SingleAsync(cancellationToken);
     }
 
     private async Task TryProcessAgentCommissionAsync(
@@ -632,7 +1160,7 @@ public sealed class PaymentExecutionPipeline : IPaymentExecutionPipeline
         string? billerResponse = null,
         string? errorCode = null,
         string? rejectionReason = null,
-        bool awaitingReconciliation = false)
+        bool? awaitingReconciliation = null)
     {
         var payment = await _dbContext.Payments
             .SingleAsync(candidate => candidate.Id == paymentId, cancellationToken);
@@ -640,6 +1168,13 @@ public sealed class PaymentExecutionPipeline : IPaymentExecutionPipeline
         var target = next.ToString();
         if (string.Equals(payment.State, target, StringComparison.Ordinal))
         {
+            if (awaitingReconciliation is { } sameStateReconciliation)
+            {
+                payment.AwaitingReconciliation = sameStateReconciliation;
+                payment.UpdatedAt = Now;
+                await _dbContext.SaveChangesAsync(cancellationToken);
+            }
+
             Detach(payment);
             return;
         }
@@ -653,9 +1188,9 @@ public sealed class PaymentExecutionPipeline : IPaymentExecutionPipeline
             payment.RejectionReason = rejectionReason;
         }
 
-        if (awaitingReconciliation)
+        if (awaitingReconciliation is { } reconciliation)
         {
-            payment.AwaitingReconciliation = true;
+            payment.AwaitingReconciliation = reconciliation;
         }
 
         AddHistory(payment.Id, fromState, next, billerResponse, errorCode);
@@ -886,6 +1421,75 @@ public sealed class PaymentExecutionPipeline : IPaymentExecutionPipeline
 
     private DateTime Now => _timeProvider.GetUtcNow().UtcDateTime;
 
+    private bool IsInMemoryProvider() =>
+        IsInMemoryProvider(_dbContext);
+
+    private static bool IsInMemoryProvider(PayLinkDbContext dbContext) =>
+        string.Equals(
+            dbContext.Database.ProviderName,
+            "Microsoft.EntityFrameworkCore.InMemory",
+            StringComparison.Ordinal);
+
+    private static string CreateRetryClaimValue(string token, DateTimeOffset leaseUntil) =>
+        $"CLAIMED:{token}:{leaseUntil.UtcDateTime.Ticks.ToString(CultureInfo.InvariantCulture)}";
+
+    private static bool IsRetryClaimOwnedBy(
+        string? value,
+        string token,
+        DateTimeOffset now) =>
+        TryParseRetryClaim(value, out var currentToken, out var leaseUntil) &&
+        string.Equals(currentToken, token, StringComparison.Ordinal) &&
+        leaseUntil > now;
+
+    private static bool TryParseRetryClaim(
+        string? value,
+        out string token,
+        out DateTimeOffset leaseUntil)
+    {
+        token = string.Empty;
+        leaseUntil = default;
+        const string prefix = "CLAIMED:";
+        if (value is null || !value.StartsWith(prefix, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        var claimParts = value[prefix.Length..].Split(':', 2);
+        if (claimParts.Length == 2 &&
+            long.TryParse(
+                claimParts[1],
+                NumberStyles.None,
+                CultureInfo.InvariantCulture,
+                out var leaseTicks))
+        {
+            try
+            {
+                token = claimParts[0];
+                leaseUntil = new DateTimeOffset(leaseTicks, TimeSpan.Zero);
+                return token.Length > 0;
+            }
+            catch (ArgumentOutOfRangeException)
+            {
+                return false;
+            }
+        }
+
+        // Claims written by the previous version had only a timestamp. Treat
+        // them as a lease during rolling deployment, but never as a new owner.
+        if (DateTimeOffset.TryParse(
+                value[prefix.Length..],
+                CultureInfo.InvariantCulture,
+                DateTimeStyles.RoundtripKind,
+                out var claimedAt))
+        {
+            token = "legacy";
+            leaseUntil = claimedAt.Add(DefaultRetryClaimLease);
+            return true;
+        }
+
+        return false;
+    }
+
     private static bool IsActive(string status) =>
         string.Equals(status, "ACTIVE", StringComparison.OrdinalIgnoreCase)
         || string.Equals(status, "ENABLED", StringComparison.OrdinalIgnoreCase);
@@ -909,4 +1513,11 @@ public sealed class PaymentExecutionPipeline : IPaymentExecutionPipeline
         FeeCalculationResult? Result,
         string? ErrorCode,
         string? Error);
+
+    private sealed class RetryClaim(string token, string value)
+    {
+        public string Token { get; } = token;
+
+        public string Value { get; set; } = value;
+    }
 }

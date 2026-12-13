@@ -41,4 +41,15 @@ public sealed class BillerAdapterFactory : IBillerAdapterFactory
             : throw new KeyNotFoundException(
                 $"No biller adapter is registered for AdapterKey '{adapterKey}'.");
     }
+
+    public bool TryGetAdapter(string adapterKey, out IBillerAdapter? adapter)
+    {
+        if (string.IsNullOrWhiteSpace(adapterKey))
+        {
+            adapter = null;
+            return false;
+        }
+
+        return _adapters.TryGetValue(adapterKey, out adapter);
+    }
 }

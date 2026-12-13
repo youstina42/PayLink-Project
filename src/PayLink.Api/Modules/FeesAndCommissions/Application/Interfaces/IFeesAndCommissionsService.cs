@@ -20,6 +20,24 @@ public interface IFeesAndCommissionsService
         UpdateFeeRuleRequest request,
         CancellationToken cancellationToken = default);
 
+    Task<IReadOnlyList<PromotionDto>> GetPromotionsAsync(
+        Guid actorUserId,
+        Guid? billerId = null,
+        CancellationToken cancellationToken = default);
+
+    Task<PromotionDto?> GetPromotionAsync(
+        Guid promotionId,
+        Guid actorUserId,
+        CancellationToken cancellationToken = default);
+
+    Task<PromotionDto> CreatePromotionAsync(
+        CreatePromotionRequest request,
+        CancellationToken cancellationToken = default);
+
+    Task<PromotionDto> UpdatePromotionAsync(
+        UpdatePromotionRequest request,
+        CancellationToken cancellationToken = default);
+
     Task<AgentCommissionResult?> ProcessAgentCommissionAsync(
         Guid paymentId,
         CancellationToken cancellationToken = default);

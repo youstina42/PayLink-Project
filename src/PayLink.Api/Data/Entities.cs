@@ -180,8 +180,8 @@ public class Payment
     /// </summary>
     public bool CanTransitionTo(PaymentState next) =>
         Enum.IsDefined(next) &&
-        TryParseState(State, out var current) &&
-        IsAllowedTransition(current, next);
+        PaymentStateBehavior.TryFrom(State, out var current) &&
+        current.CanTransitionTo(next);
 
     /// <summary>
     /// Moves the payment to <paramref name="next"/> when the transition is
@@ -213,34 +213,6 @@ public class Payment
 
     /// <summary>Refunds a failed payment after its held funds are released.</summary>
     public void Refund() => TransitionTo(PaymentState.Refunded);
-
-    private static bool IsAllowedTransition(PaymentState from, PaymentState to) =>
-        (from, to) is
-            (PaymentState.Initiated, PaymentState.FundsHeld) or
-            (PaymentState.Initiated, PaymentState.Rejected) or
-            (PaymentState.FundsHeld, PaymentState.SentToBiller) or
-            (PaymentState.SentToBiller, PaymentState.Completed) or
-            (PaymentState.SentToBiller, PaymentState.Failed) or
-            (PaymentState.SentToBiller, PaymentState.Unknown) or
-            (PaymentState.Unknown, PaymentState.Unknown) or
-            (PaymentState.Unknown, PaymentState.Completed) or
-            (PaymentState.Unknown, PaymentState.Failed) or
-            (PaymentState.Failed, PaymentState.Refunded);
-
-    private static bool TryParseState(string state, out PaymentState parsed)
-    {
-        // Enum.TryParse also accepts numeric strings and surrounding whitespace,
-        // so require an exact round-trip to a defined member name.
-        if (Enum.TryParse<PaymentState>(state, ignoreCase: false, out parsed) &&
-            Enum.IsDefined(parsed) &&
-            string.Equals(state, parsed.ToString(), StringComparison.Ordinal))
-        {
-            return true;
-        }
-
-        parsed = default;
-        return false;
-    }
 }
 
 public class AgentCommission

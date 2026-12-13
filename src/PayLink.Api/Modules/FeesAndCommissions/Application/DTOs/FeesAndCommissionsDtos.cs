@@ -53,3 +53,23 @@ public sealed record AgentCommissionResult(
     decimal Fee,
     decimal Commission,
     Guid? LedgerEntryId);
+
+public sealed record PromotionDto(
+    Guid PromotionId,
+    Guid BillerId,
+    DateOnly StartDate,
+    DateOnly EndDate);
+
+public sealed record CreatePromotionRequest(
+    Guid BillerId,
+    Guid ActorUserId,
+    DateOnly StartDate,
+    DateOnly EndDate,
+    string Reason);
+
+public sealed record UpdatePromotionRequest(
+    Guid PromotionId,
+    Guid ActorUserId,
+    DateOnly StartDate,
+    DateOnly EndDate,
+    string Reason);

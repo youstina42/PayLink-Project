@@ -1,8 +1,10 @@
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Data.SqlClient;
+using Microsoft.Extensions.Options;
 using PayLink.Api.Data;
 using PayLink.Api.Modules.AccountsAndWallet.Application.Interfaces;
+using PayLink.Api.Modules.FeesAndCommissions.Application.Configuration;
 using PayLink.Api.Modules.FeesAndCommissions.Application.DTOs;
 using PayLink.Api.Modules.FeesAndCommissions.Application.Interfaces;
 using PayLink.Api.Modules.FeesAndCommissions.Domain;
@@ -13,13 +15,13 @@ public sealed class FeesAndCommissionsService : IFeesAndCommissionsService
 {
     private const string Currency = "EGP";
     private const string CommissionLedgerType = "COMMISSION";
-    private const decimal AgentCommissionRate = 0.40m;
 
     private readonly IFeesAndCommissionsRepository _repository;
     private readonly IAccountsAndWalletActorContext _actorContext;
     private readonly IAccountsAndWalletRepository _walletRepository;
     private readonly IReadOnlyDictionary<FeeRuleType, IFeeCalculationStrategy> _strategies;
     private readonly TimeProvider _timeProvider;
+    private readonly decimal _agentCommissionRatePercent;
 
     public FeesAndCommissionsService(
         IFeesAndCommissionsRepository repository,
@@ -27,11 +29,31 @@ public sealed class FeesAndCommissionsService : IFeesAndCommissionsService
         IEnumerable<IFeeCalculationStrategy> strategies,
         IAccountsAndWalletRepository walletRepository,
         TimeProvider timeProvider)
+        : this(
+            repository,
+            actorContext,
+            strategies,
+            walletRepository,
+            timeProvider,
+            Options.Create(new FeesAndCommissionsOptions()))
+    {
+    }
+
+    public FeesAndCommissionsService(
+        IFeesAndCommissionsRepository repository,
+        IAccountsAndWalletActorContext actorContext,
+        IEnumerable<IFeeCalculationStrategy> strategies,
+        IAccountsAndWalletRepository walletRepository,
+        TimeProvider timeProvider,
+        IOptions<FeesAndCommissionsOptions> options)
     {
         _repository = repository ?? throw new ArgumentNullException(nameof(repository));
         _actorContext = actorContext ?? throw new ArgumentNullException(nameof(actorContext));
         _walletRepository = walletRepository ?? throw new ArgumentNullException(nameof(walletRepository));
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
+        ArgumentNullException.ThrowIfNull(options);
+        options.Value.Validate();
+        _agentCommissionRatePercent = options.Value.AgentCommissionRatePercent;
         ArgumentNullException.ThrowIfNull(strategies);
         _strategies = strategies.ToDictionary(strategy => strategy.RuleType);
     }
@@ -163,6 +185,142 @@ public sealed class FeesAndCommissionsService : IFeesAndCommissionsService
         }, cancellationToken);
     }
 
+    public async Task<IReadOnlyList<PromotionDto>> GetPromotionsAsync(
+        Guid actorUserId,
+        Guid? billerId = null,
+        CancellationToken cancellationToken = default)
+    {
+        await EnsureAdministratorAsync(actorUserId, cancellationToken);
+        if (billerId is { } requestedBillerId)
+        {
+            await EnsureBillerExistsAsync(requestedBillerId, cancellationToken);
+        }
+
+        var promotions = _repository.Query<Promotion>()
+            .AsNoTracking();
+        if (billerId is { } filterBillerId)
+        {
+            promotions = promotions.Where(item => item.BillerId == filterBillerId);
+        }
+
+        return await promotions
+            .OrderBy(item => item.BillerId)
+            .ThenBy(item => item.StartDate)
+            .ThenBy(item => item.Id)
+            .Select(item => new PromotionDto(
+                item.Id,
+                item.BillerId,
+                item.StartDate,
+                item.EndDate))
+            .ToArrayAsync(cancellationToken);
+    }
+
+    public async Task<PromotionDto?> GetPromotionAsync(
+        Guid promotionId,
+        Guid actorUserId,
+        CancellationToken cancellationToken = default)
+    {
+        if (promotionId == Guid.Empty)
+        {
+            throw new ArgumentException("Promotion ID is required.", nameof(promotionId));
+        }
+
+        await EnsureAdministratorAsync(actorUserId, cancellationToken);
+        return await _repository.Query<Promotion>()
+            .AsNoTracking()
+            .Where(item => item.Id == promotionId)
+            .Select(item => new PromotionDto(
+                item.Id,
+                item.BillerId,
+                item.StartDate,
+                item.EndDate))
+            .SingleOrDefaultAsync(cancellationToken);
+    }
+
+    public async Task<PromotionDto> CreatePromotionAsync(
+        CreatePromotionRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (request.BillerId == Guid.Empty)
+        {
+            throw new ArgumentException("Biller ID is required.", nameof(request));
+        }
+
+        ValidatePromotionPeriod(request.StartDate, request.EndDate);
+        var reason = RequiredText(request.Reason, nameof(request.Reason));
+
+        return await _walletRepository.ExecuteInTransactionAsync(async ct =>
+        {
+            var actor = await EnsureAdministratorAsync(request.ActorUserId, ct);
+            await EnsureBillerExistsAsync(request.BillerId, ct);
+            await EnsurePromotionDoesNotOverlapAsync(
+                request.BillerId,
+                request.StartDate,
+                request.EndDate,
+                null,
+                ct);
+
+            var promotion = new Promotion
+            {
+                Id = Guid.NewGuid(),
+                BillerId = request.BillerId,
+                StartDate = request.StartDate,
+                EndDate = request.EndDate
+            };
+            _repository.Add(promotion);
+            AddPromotionAudit(
+                actor,
+                promotion,
+                "PromotionCreated",
+                reason,
+                null,
+                SerializePromotion(promotion));
+            return ToPromotionDto(promotion);
+        }, cancellationToken);
+    }
+
+    public async Task<PromotionDto> UpdatePromotionAsync(
+        UpdatePromotionRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (request.PromotionId == Guid.Empty)
+        {
+            throw new ArgumentException("Promotion ID is required.", nameof(request));
+        }
+
+        ValidatePromotionPeriod(request.StartDate, request.EndDate);
+        var reason = RequiredText(request.Reason, nameof(request.Reason));
+
+        return await _walletRepository.ExecuteInTransactionAsync(async ct =>
+        {
+            var actor = await EnsureAdministratorAsync(request.ActorUserId, ct);
+            var promotion = await _repository.Query<Promotion>()
+                .SingleOrDefaultAsync(item => item.Id == request.PromotionId, ct)
+                ?? throw new InvalidOperationException("The promotion does not exist.");
+            await EnsureBillerExistsAsync(promotion.BillerId, ct);
+            await EnsurePromotionDoesNotOverlapAsync(
+                promotion.BillerId,
+                request.StartDate,
+                request.EndDate,
+                promotion.Id,
+                ct);
+
+            var oldValue = SerializePromotion(promotion);
+            promotion.StartDate = request.StartDate;
+            promotion.EndDate = request.EndDate;
+            AddPromotionAudit(
+                actor,
+                promotion,
+                "PromotionUpdated",
+                reason,
+                oldValue,
+                SerializePromotion(promotion));
+            return ToPromotionDto(promotion);
+        }, cancellationToken);
+    }
+
     public async Task<AgentCommissionResult?> ProcessAgentCommissionAsync(
         Guid paymentId,
         CancellationToken cancellationToken = default)
@@ -228,7 +386,8 @@ public sealed class FeesAndCommissionsService : IFeesAndCommissionsService
             throw new InvalidOperationException("Agent commission wallets must use EGP.");
         }
 
-        var commission = FeeConfigurationValidation.RoundMoney(payment.Fee * AgentCommissionRate);
+        var commission = FeeConfigurationValidation.RoundMoney(
+            payment.Fee * _agentCommissionRatePercent / 100m);
         var existing = await _repository.Query<AgentCommission>()
             .AsNoTracking()
             .SingleOrDefaultAsync(item => item.PaymentId == payment.Id, cancellationToken);
@@ -544,8 +703,7 @@ public sealed class FeesAndCommissionsService : IFeesAndCommissionsService
         Guid agentId)
     {
         if (commission.AgentId != agentId ||
-            commission.Amount != payment.CommissionAmount ||
-            commission.Amount != FeeConfigurationValidation.RoundMoney(payment.Fee * AgentCommissionRate))
+            commission.Amount != payment.CommissionAmount)
         {
             throw new InvalidOperationException(
                 "The existing commission record conflicts with the persisted payment.");
@@ -568,6 +726,79 @@ public sealed class FeesAndCommissionsService : IFeesAndCommissionsService
 
         return value.Trim();
     }
+
+    private async Task EnsureBillerExistsAsync(Guid billerId, CancellationToken cancellationToken)
+    {
+        if (!await _repository.Query<Biller>()
+            .AnyAsync(item => item.Id == billerId, cancellationToken))
+        {
+            throw new InvalidOperationException("The biller does not exist.");
+        }
+    }
+
+    private async Task EnsurePromotionDoesNotOverlapAsync(
+        Guid billerId,
+        DateOnly startDate,
+        DateOnly endDate,
+        Guid? excludedPromotionId,
+        CancellationToken cancellationToken)
+    {
+        var query = _repository.Query<Promotion>()
+            .Where(item => item.BillerId == billerId &&
+                           item.StartDate <= endDate &&
+                           item.EndDate >= startDate);
+        if (excludedPromotionId is { } promotionId)
+        {
+            query = query.Where(item => item.Id != promotionId);
+        }
+
+        if (await query.AnyAsync(cancellationToken))
+        {
+            throw new InvalidOperationException("The promotion period overlaps an existing promotion.");
+        }
+    }
+
+    private static void ValidatePromotionPeriod(DateOnly startDate, DateOnly endDate)
+    {
+        if (startDate == DateOnly.MinValue || endDate == DateOnly.MinValue || endDate < startDate)
+        {
+            throw new ArgumentException("Promotion dates must be valid and the end date cannot precede the start date.");
+        }
+    }
+
+    private void AddPromotionAudit(
+        User actor,
+        Promotion promotion,
+        string action,
+        string reason,
+        string? oldValue,
+        string? newValue)
+    {
+        _repository.Add(new AuditLogEntry
+        {
+            Id = Guid.NewGuid(),
+            ActorUserId = actor.Id,
+            ActorType = "USER",
+            Action = action,
+            EntityType = "Promotion",
+            EntityId = promotion.Id,
+            Why = reason,
+            OldValue = oldValue,
+            NewValue = newValue,
+            At = _timeProvider.GetUtcNow().UtcDateTime
+        });
+    }
+
+    private static PromotionDto ToPromotionDto(Promotion promotion) =>
+        new(promotion.Id, promotion.BillerId, promotion.StartDate, promotion.EndDate);
+
+    private static string SerializePromotion(Promotion promotion) =>
+        JsonSerializer.Serialize(new
+        {
+            promotion.BillerId,
+            promotion.StartDate,
+            promotion.EndDate
+        });
 
     private static bool IsUniqueConstraintViolation(DbUpdateException exception)
     {

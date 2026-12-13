@@ -1,0 +1,858 @@
+using System.Text.Json;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.Extensions.Options;
+using PayLink.Api.Data;
+using PayLink.Api.Modules.AccountsAndWallet.Application.DTOs;
+using PayLink.Api.Modules.AccountsAndWallet.Application.Interfaces;
+using PayLink.Api.Modules.AccountsAndWallet.Application.Services;
+using PayLink.Api.Modules.AccountsAndWallet.Infrastructure.Persistence;
+using PayLink.Api.Modules.FeesAndCommissions.Application.Configuration;
+using PayLink.Api.Modules.FeesAndCommissions.Application.Services;
+using PayLink.Api.Modules.FeesAndCommissions.Domain;
+using PayLink.Api.Modules.FeesAndCommissions.Infrastructure.Persistence;
+using PayLink.Api.Modules.Payments.Application.Configuration;
+using PayLink.Api.Modules.Payments.Application.DTOs;
+using PayLink.Api.Modules.Payments.Application.Interfaces;
+using PayLink.Api.Modules.Payments.Application.Services;
+using PayLink.Api.Modules.Payments.Infrastructure.Billers;
+using PayLink.Api.Modules.Payments.Infrastructure.Security;
+
+namespace PayLink.Tests;
+
+/// <summary>
+/// End-to-end coverage for the production payment execution pipeline: the
+/// interaction between idempotent payment creation, Fees and Commissions, the
+/// wallet hold/capture/release contract, the state pattern and biller dispatch.
+/// </summary>
+public sealed class PaymentExecutionPipelineTests : IDisposable
+{
+    private const decimal CustomerCredit = 1000m;
+
+    private readonly string _databaseName = $"Payments-Pipeline-{Guid.NewGuid():N}";
+    private readonly DbContextOptions<PayLinkDbContext> _options;
+    private readonly Guid _billerId = Guid.NewGuid();
+    private readonly Guid _serviceId = Guid.NewGuid();
+    private readonly CustomerFixture _customer;
+    private readonly TestAccountsAndWalletActorContext _actorContext = new();
+    private readonly PaymentActorContext _paymentActorContext;
+
+    public PaymentExecutionPipelineTests()
+    {
+        _options = new DbContextOptionsBuilder<PayLinkDbContext>()
+            .UseInMemoryDatabase(_databaseName)
+            .ConfigureWarnings(warnings =>
+                warnings.Ignore(InMemoryEventId.TransactionIgnoredWarning))
+            .Options;
+
+        using var db = NewContext();
+        _customer = AccountsAndWalletTestData
+            .CreateCustomerAsync(db)
+            .GetAwaiter()
+            .GetResult();
+        AccountsAndWalletTestData
+            .AddCreditAsync(db, _customer.WalletId, CustomerCredit)
+            .GetAwaiter()
+            .GetResult();
+        SeedCatalog(db);
+        SeedFeeRule(db, 5m);
+
+        _actorContext.Authenticate(_customer.UserId, "Customer");
+        _paymentActorContext = new PaymentActorContext(_actorContext);
+    }
+
+    public void Dispose()
+    {
+        using var db = NewContext();
+        db.Database.EnsureDeleted();
+    }
+
+    [Fact]
+    public async Task Successful_payment_completes_captures_and_records_history()
+    {
+        await using var db = NewContext();
+        var outcome = await ProcessAsync(db, new SimulatedBillerAdapter(), 100m, "success-key");
+
+        Assert.False(outcome.IsReplay);
+        Assert.Equal("Completed", outcome.Payment.State);
+        Assert.Equal(5m, outcome.Payment.Fee);
+        Assert.Equal(105m, outcome.Payment.Total);
+
+        await using var verify = NewContext();
+        var payment = await verify.Payments
+            .AsNoTracking()
+            .SingleAsync(item => item.Id == outcome.Payment.PaymentId);
+        Assert.Equal("Completed", payment.State);
+        Assert.Equal(5m, payment.Fee);
+        Assert.Equal(105m, payment.Total);
+
+        var hold = await verify.FundsHolds
+            .AsNoTracking()
+            .SingleAsync(item => item.PaymentId == payment.Id);
+        Assert.Equal("CAPTURED", hold.Status);
+        Assert.Equal(105m, hold.Amount);
+
+        var entries = await verify.LedgerEntries
+            .AsNoTracking()
+            .Where(item => item.PaymentId == payment.Id)
+            .ToListAsync();
+        Assert.Equal(105m, Assert.Single(entries, item => item.Type == "HOLD").Amount);
+        Assert.Equal(105m, Assert.Single(entries, item => item.Type == "CAPTURE").Amount);
+
+        var balance = await CreateWalletService(verify).GetWalletBalanceAsync(_customer.UserId);
+        Assert.Equal(895m, balance.AvailableBalance);
+        Assert.Equal(0m, balance.HeldBalance);
+
+        var history = await verify.PaymentHistoryEvents
+            .AsNoTracking()
+            .Where(item => item.PaymentId == payment.Id)
+            .ToListAsync();
+        Assert.Contains(history, item => item.FromState == string.Empty && item.ToState == "Initiated");
+        Assert.Contains(history, item => item.FromState == "Initiated" && item.ToState == "FundsHeld");
+        Assert.Contains(history, item => item.FromState == "FundsHeld" && item.ToState == "SentToBiller");
+        Assert.Contains(history, item => item.FromState == "SentToBiller" && item.ToState == "Completed");
+        Assert.Equal(4, history.Count);
+
+        var systemActor = await verify.Users
+            .AsNoTracking()
+            .SingleOrDefaultAsync(item => item.Role == "System");
+        Assert.NotNull(systemActor);
+    }
+
+    [Fact]
+    public async Task Replaying_the_same_request_does_not_hold_or_capture_twice()
+    {
+        await using var db = NewContext();
+        var service = CreateService(db, new SimulatedBillerAdapter());
+        var request = NewRequest(100m, "replay-key");
+
+        var first = await service.CreatePaymentAsync(request);
+        var second = await service.CreatePaymentAsync(request);
+
+        Assert.False(first.IsReplay);
+        Assert.True(second.IsReplay);
+        Assert.Equal(first.Payment.PaymentId, second.Payment.PaymentId);
+        Assert.Equal("Completed", second.Payment.State);
+
+        await using var verify = NewContext();
+        Assert.Equal(1, await verify.Payments.CountAsync());
+        Assert.Equal(1, await verify.FundsHolds.CountAsync());
+        Assert.Equal(1, await verify.LedgerEntries.CountAsync(item => item.Type == "HOLD"));
+        Assert.Equal(1, await verify.LedgerEntries.CountAsync(item => item.Type == "CAPTURE"));
+    }
+
+    [Fact]
+    public async Task Insufficient_funds_rejects_without_creating_a_hold()
+    {
+        await using var db = NewContext();
+        var outcome = await ProcessAsync(db, new SimulatedBillerAdapter(), 1000m, "insufficient-key");
+
+        Assert.Equal("Rejected", outcome.Payment.State);
+        Assert.Contains("INSUFFICIENT_FUNDS", outcome.Payment.State == "Rejected"
+            ? (await LoadRejectionReasonAsync(outcome.Payment.PaymentId))
+            : string.Empty, StringComparison.Ordinal);
+
+        await using var verify = NewContext();
+        Assert.Empty(await verify.FundsHolds.Where(item => item.PaymentId == outcome.Payment.PaymentId).ToListAsync());
+        Assert.Empty(await verify.LedgerEntries
+            .Where(item => item.PaymentId == outcome.Payment.PaymentId)
+            .ToListAsync());
+    }
+
+    [Fact]
+    public async Task Disabled_biller_is_rejected_before_the_wallet_is_touched()
+    {
+        await using (var setup = NewContext())
+        {
+            var biller = await setup.Billers.SingleAsync(item => item.Id == _billerId);
+            biller.Status = "DISABLED";
+            await setup.SaveChangesAsync();
+        }
+
+        await using var db = NewContext();
+        var outcome = await ProcessAsync(db, new SimulatedBillerAdapter(), 100m, "disabled-biller-key");
+
+        Assert.Equal("Rejected", outcome.Payment.State);
+        Assert.Equal(0m, outcome.Payment.Fee);
+        Assert.Equal(100m, outcome.Payment.Total);
+        Assert.Contains("BILLER_UNAVAILABLE", await LoadRejectionReasonAsync(outcome.Payment.PaymentId), StringComparison.Ordinal);
+
+        await using var verify = NewContext();
+        Assert.Empty(await verify.FundsHolds.ToListAsync());
+    }
+
+    [Fact]
+    public async Task Missing_biller_adapter_is_rejected_before_the_wallet_is_touched()
+    {
+        await using var db = NewContext();
+        var outcome = await ProcessAsync(db, adapters: [], amount: 100m, key: "missing-adapter-key");
+
+        Assert.Equal("Rejected", outcome.Payment.State);
+        Assert.Contains("ADAPTER_NOT_CONFIGURED", await LoadRejectionReasonAsync(outcome.Payment.PaymentId), StringComparison.Ordinal);
+
+        await using var verify = NewContext();
+        Assert.Empty(await verify.FundsHolds.ToListAsync());
+    }
+
+    [Fact]
+    public async Task Missing_fee_rule_is_rejected_before_the_wallet_is_touched()
+    {
+        await using (var setup = NewContext())
+        {
+            var rule = await setup.FeeRules.SingleAsync(item => item.ServiceId == _serviceId);
+            setup.FeeRules.Remove(rule);
+            await setup.SaveChangesAsync();
+        }
+
+        await using var db = NewContext();
+        var outcome = await ProcessAsync(db, new SimulatedBillerAdapter(), 100m, "missing-fee-key");
+
+        Assert.Equal("Rejected", outcome.Payment.State);
+        Assert.Contains("FEE_REJECTED", await LoadRejectionReasonAsync(outcome.Payment.PaymentId), StringComparison.Ordinal);
+
+        await using var verify = NewContext();
+        Assert.Empty(await verify.FundsHolds.ToListAsync());
+    }
+
+    [Fact]
+    public async Task Biller_refusal_fails_releases_and_refunds_the_payment()
+    {
+        await using var db = NewContext();
+        var adapter = new DelegateBillerAdapter(
+            "test",
+            _ => BillerDispatchResult.Failed("BILLER_REFUSED", "The amount is above the bill."));
+        var outcome = await ProcessAsync(db, adapter, 100m, "refused-key");
+
+        Assert.Equal("Refunded", outcome.Payment.State);
+        Assert.Equal(5m, outcome.Payment.Fee);
+        Assert.Equal(105m, outcome.Payment.Total);
+        Assert.Contains("The amount is above the bill.", await LoadRejectionReasonAsync(outcome.Payment.PaymentId), StringComparison.Ordinal);
+
+        await using var verify = NewContext();
+        var hold = await verify.FundsHolds.AsNoTracking().SingleAsync(item => item.PaymentId == outcome.Payment.PaymentId);
+        Assert.Equal("RELEASED", hold.Status);
+
+        var entries = await verify.LedgerEntries
+            .AsNoTracking()
+            .Where(item => item.PaymentId == outcome.Payment.PaymentId)
+            .ToListAsync();
+        Assert.Equal(105m, Assert.Single(entries, item => item.Type == "HOLD").Amount);
+        Assert.Equal(105m, Assert.Single(entries, item => item.Type == "RELEASE").Amount);
+        Assert.DoesNotContain(entries, item => item.Type == "CAPTURE");
+
+        var balance = await CreateWalletService(verify).GetWalletBalanceAsync(_customer.UserId);
+        Assert.Equal(CustomerCredit, balance.AvailableBalance);
+        Assert.Equal(0m, balance.HeldBalance);
+
+        var history = await verify.PaymentHistoryEvents
+            .AsNoTracking()
+            .Where(item => item.PaymentId == outcome.Payment.PaymentId)
+            .ToListAsync();
+        Assert.Contains(history, item => item.FromState == "SentToBiller" && item.ToState == "Failed");
+        Assert.Contains(history, item => item.FromState == "Failed" && item.ToState == "Refunded");
+    }
+
+    [Fact]
+    public async Task Unknown_biller_outcome_keeps_the_hold_and_awaits_reconciliation()
+    {
+        await using var db = NewContext();
+        var adapter = new DelegateBillerAdapter(
+            "test",
+            _ => BillerDispatchResult.Unknown("BILLER_TIMEOUT", "No reply from the biller."));
+        var outcome = await ProcessAsync(db, adapter, 100m, "unknown-key");
+
+        Assert.Equal("Unknown", outcome.Payment.State);
+
+        await using var verify = NewContext();
+        var payment = await verify.Payments.AsNoTracking().SingleAsync(item => item.Id == outcome.Payment.PaymentId);
+        Assert.True(payment.AwaitingReconciliation);
+
+        var hold = await verify.FundsHolds.AsNoTracking().SingleAsync(item => item.PaymentId == payment.Id);
+        Assert.Equal("ACTIVE", hold.Status);
+
+        var entries = await verify.LedgerEntries
+            .AsNoTracking()
+            .Where(item => item.PaymentId == payment.Id)
+            .ToListAsync();
+        Assert.Single(entries, item => item.Type == "HOLD");
+        Assert.DoesNotContain(entries, item => item.Type is "CAPTURE" or "RELEASE");
+
+        var balance = await CreateWalletService(verify).GetWalletBalanceAsync(_customer.UserId);
+        Assert.Equal(895m, balance.AvailableBalance);
+        Assert.Equal(105m, balance.HeldBalance);
+    }
+
+    [Fact]
+    public async Task Throwing_adapter_is_treated_as_an_unknown_outcome()
+    {
+        await using var db = NewContext();
+        var adapter = new DelegateBillerAdapter(
+            "test",
+            _ => throw new InvalidOperationException("Transport exploded."));
+        var outcome = await ProcessAsync(db, adapter, 100m, "throwing-adapter-key");
+
+        Assert.Equal("Unknown", outcome.Payment.State);
+
+        await using var verify = NewContext();
+        var hold = await verify.FundsHolds.AsNoTracking().SingleAsync(item => item.PaymentId == outcome.Payment.PaymentId);
+        Assert.Equal("ACTIVE", hold.Status);
+        var history = await verify.PaymentHistoryEvents
+            .AsNoTracking()
+            .SingleAsync(item => item.PaymentId == outcome.Payment.PaymentId &&
+                                 item.FromState == "SentToBiller" &&
+                                 item.ToState == "Unknown");
+        Assert.Equal("BILLER_ERROR", history.ErrorCode);
+    }
+
+    [Fact]
+    public async Task Completed_agent_payment_records_and_credits_commission()
+    {
+        AgentFixture agent;
+        await using (var setup = NewContext())
+        {
+            agent = await AccountsAndWalletTestData.CreateAgentAsync(setup);
+            setup.Wallets.Add(new Wallet
+            {
+                Id = Guid.NewGuid(),
+                OwnerUserId = agent.UserId,
+                OwnerType = "AGENT",
+                Currency = "EGP"
+            });
+            await setup.SaveChangesAsync();
+        }
+
+        await using var db = NewContext();
+        var service = CreateService(db, new SimulatedBillerAdapter());
+        var outcome = await service.CreatePaymentAsync(
+            NewRequest(100m, "agent-key", agent.UserId));
+
+        Assert.Equal("Completed", outcome.Payment.State);
+
+        await using var verify = NewContext();
+        var commission = await verify.AgentCommissions
+            .AsNoTracking()
+            .SingleAsync(item => item.PaymentId == outcome.Payment.PaymentId);
+        Assert.Equal(2m, commission.Amount);
+        Assert.Equal(agent.UserId, commission.AgentId);
+
+        var payment = await verify.Payments
+            .AsNoTracking()
+            .SingleAsync(item => item.Id == outcome.Payment.PaymentId);
+        Assert.Equal(2m, payment.CommissionAmount);
+
+        var ledger = await verify.LedgerEntries
+            .AsNoTracking()
+            .SingleAsync(item => item.Id == commission.LedgerEntryId);
+        Assert.Equal("COMMISSION", ledger.Type);
+        Assert.Equal(2m, ledger.Amount);
+    }
+
+    [Fact]
+    public async Task Initiated_payment_with_active_hold_resumes_without_a_second_hold_or_fee_recalculation()
+    {
+        var paymentId = await SeedPaymentAsync();
+        await CreateActiveHoldAsync(paymentId);
+
+        // A changed fee rule proves the resume path reuses the persisted fee/total
+        // instead of charging the newly calculated amount.
+        await using (var setup = NewContext())
+        {
+            var rule = await setup.FeeRules.SingleAsync(item => item.ServiceId == _serviceId);
+            rule.Value = 50m;
+            await setup.SaveChangesAsync();
+        }
+
+        await using var db = NewContext();
+        await CreatePipeline(db, [new SimulatedBillerAdapter()]).ExecuteAsync(paymentId);
+
+        await using var verify = NewContext();
+        var payment = await verify.Payments.AsNoTracking().SingleAsync(item => item.Id == paymentId);
+        Assert.Equal("Completed", payment.State);
+        Assert.Equal(5m, payment.Fee);
+        Assert.Equal(105m, payment.Total);
+
+        var hold = await verify.FundsHolds.AsNoTracking().SingleAsync(item => item.PaymentId == paymentId);
+        Assert.Equal("CAPTURED", hold.Status);
+        Assert.Equal(105m, hold.Amount);
+
+        Assert.Equal(1, await verify.LedgerEntries.CountAsync(
+            item => item.PaymentId == paymentId && item.Type == "HOLD"));
+        Assert.Equal(1, await verify.LedgerEntries.CountAsync(
+            item => item.PaymentId == paymentId && item.Type == "CAPTURE"));
+
+        var history = await verify.PaymentHistoryEvents
+            .AsNoTracking()
+            .Where(item => item.PaymentId == paymentId)
+            .ToListAsync();
+        Assert.Contains(history, item => item.FromState == "Initiated" && item.ToState == "FundsHeld");
+        Assert.Contains(history, item => item.FromState == "FundsHeld" && item.ToState == "SentToBiller");
+        Assert.Contains(history, item => item.FromState == "SentToBiller" && item.ToState == "Completed");
+        Assert.DoesNotContain(history, item => item.ToState == "Rejected");
+        Assert.Equal(1, history.Count(item => item.ToState == "FundsHeld"));
+    }
+
+    [Fact]
+    public async Task Completed_payment_with_active_hold_is_captured_by_terminal_repair()
+    {
+        var paymentId = await SeedPaymentAsync();
+        await CreateActiveHoldAsync(paymentId);
+        await SetPaymentStateAsync(paymentId, "Completed");
+
+        await using var db = NewContext();
+        await CreatePipeline(db, [new SimulatedBillerAdapter()]).ExecuteAsync(paymentId);
+
+        await using var verify = NewContext();
+        var payment = await verify.Payments.AsNoTracking().SingleAsync(item => item.Id == paymentId);
+        Assert.Equal("Completed", payment.State);
+
+        var hold = await verify.FundsHolds.AsNoTracking().SingleAsync(item => item.PaymentId == paymentId);
+        Assert.Equal("CAPTURED", hold.Status);
+
+        Assert.Equal(1, await verify.LedgerEntries.CountAsync(
+            item => item.PaymentId == paymentId && item.Type == "CAPTURE"));
+        Assert.Equal(0, await verify.LedgerEntries.CountAsync(
+            item => item.PaymentId == paymentId && item.Type == "RELEASE"));
+    }
+
+    [Fact]
+    public async Task Failed_payment_with_active_hold_is_released_and_refunded_by_terminal_repair()
+    {
+        var paymentId = await SeedPaymentAsync();
+        await CreateActiveHoldAsync(paymentId);
+        await SetPaymentStateAsync(paymentId, "Failed", "BILLER_REFUSED: The biller refused the payment.");
+
+        await using var db = NewContext();
+        await CreatePipeline(db, [new SimulatedBillerAdapter()]).ExecuteAsync(paymentId);
+
+        await using var verify = NewContext();
+        var payment = await verify.Payments.AsNoTracking().SingleAsync(item => item.Id == paymentId);
+        Assert.Equal("Refunded", payment.State);
+
+        var hold = await verify.FundsHolds.AsNoTracking().SingleAsync(item => item.PaymentId == paymentId);
+        Assert.Equal("RELEASED", hold.Status);
+
+        Assert.Equal(1, await verify.LedgerEntries.CountAsync(
+            item => item.PaymentId == paymentId && item.Type == "RELEASE"));
+        Assert.Equal(0, await verify.LedgerEntries.CountAsync(
+            item => item.PaymentId == paymentId && item.Type == "CAPTURE"));
+
+        var history = await verify.PaymentHistoryEvents
+            .AsNoTracking()
+            .Where(item => item.PaymentId == paymentId)
+            .ToListAsync();
+        Assert.Contains(history, item => item.FromState == "Failed" && item.ToState == "Refunded");
+    }
+
+    [Fact]
+    public async Task Failed_payment_with_already_released_hold_only_completes_the_refund_transition()
+    {
+        var paymentId = await SeedPaymentAsync();
+        await CreateActiveHoldAsync(paymentId);
+        await MarkHoldReleasedAsync(paymentId);
+        await SetPaymentStateAsync(paymentId, "Failed", "BILLER_REFUSED: The biller refused the payment.");
+
+        await using var db = NewContext();
+        await CreatePipeline(db, [new SimulatedBillerAdapter()]).ExecuteAsync(paymentId);
+
+        await using var verify = NewContext();
+        var payment = await verify.Payments.AsNoTracking().SingleAsync(item => item.Id == paymentId);
+        Assert.Equal("Refunded", payment.State);
+
+        Assert.Equal(1, await verify.LedgerEntries.CountAsync(
+            item => item.PaymentId == paymentId && item.Type == "RELEASE"));
+        var history = await verify.PaymentHistoryEvents
+            .AsNoTracking()
+            .SingleAsync(item => item.PaymentId == paymentId);
+        Assert.Equal("Failed", history.FromState);
+        Assert.Equal("Refunded", history.ToState);
+    }
+
+    [Fact]
+    public async Task Replay_repairs_a_completed_payment_whose_capture_did_not_commit()
+    {
+        var request = NewRequest(100m, "replay-terminal-repair-key");
+        Guid paymentId;
+
+        await using (var firstDb = NewContext())
+        {
+            var service = CreateService(firstDb, new SimulatedBillerAdapter());
+            var first = await service.CreatePaymentAsync(request);
+            Assert.False(first.IsReplay);
+            Assert.Equal("Completed", first.Payment.State);
+            paymentId = first.Payment.PaymentId;
+        }
+
+        // Simulate a crash after SentToBiller -> Completed committed but before the
+        // idempotent capture committed.
+        await using (var breakDb = NewContext())
+        {
+            var hold = await breakDb.FundsHolds.SingleAsync(item => item.PaymentId == paymentId);
+            hold.Status = "ACTIVE";
+
+            var capture = await breakDb.LedgerEntries
+                .SingleAsync(item => item.PaymentId == paymentId && item.Type == "CAPTURE");
+            breakDb.LedgerEntries.Remove(capture);
+            await breakDb.SaveChangesAsync();
+        }
+
+        await using var db = NewContext();
+        var replayService = CreateService(db, new SimulatedBillerAdapter());
+        var replay = await replayService.CreatePaymentAsync(request);
+
+        Assert.True(replay.IsReplay);
+        Assert.Equal("Completed", replay.Payment.State);
+
+        await using var verify = NewContext();
+        var holdAfter = await verify.FundsHolds.AsNoTracking().SingleAsync(item => item.PaymentId == paymentId);
+        Assert.Equal("CAPTURED", holdAfter.Status);
+        Assert.Equal(1, await verify.LedgerEntries.CountAsync(
+            item => item.PaymentId == paymentId && item.Type == "CAPTURE"));
+    }
+
+    [Fact]
+    public async Task FundsHeld_payment_with_unavailable_biller_keeps_hold_and_surfaces_blocker()
+    {
+        var paymentId = await SeedPaymentAsync();
+        await CreateActiveHoldAsync(paymentId);
+        await SetPaymentStateAsync(paymentId, "FundsHeld");
+
+        await using (var setup = NewContext())
+        {
+            var biller = await setup.Billers.SingleAsync(item => item.Id == _billerId);
+            biller.Status = "DISABLED";
+            await setup.SaveChangesAsync();
+        }
+
+        await using var db = NewContext();
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => CreatePipeline(db, [new SimulatedBillerAdapter()]).ExecuteAsync(paymentId));
+
+        Assert.Contains("FundsHeld", exception.Message, StringComparison.Ordinal);
+
+        await using var verify = NewContext();
+        var payment = await verify.Payments.AsNoTracking().SingleAsync(item => item.Id == paymentId);
+        Assert.Equal("FundsHeld", payment.State);
+
+        var hold = await verify.FundsHolds.AsNoTracking().SingleAsync(item => item.PaymentId == paymentId);
+        Assert.Equal("ACTIVE", hold.Status);
+
+        Assert.Equal(0, await verify.LedgerEntries.CountAsync(
+            item => item.PaymentId == paymentId &&
+                    (item.Type == "CAPTURE" || item.Type == "RELEASE")));
+        Assert.Equal(0, await verify.PaymentHistoryEvents.CountAsync(
+            item => item.PaymentId == paymentId && item.ToState == "SentToBiller"));
+    }
+
+    [Fact]
+    public async Task Null_biller_response_is_treated_as_unknown_and_keeps_the_hold()
+    {
+        await using var db = NewContext();
+        var adapter = new DelegateBillerAdapter("test", _ => null!);
+        var outcome = await ProcessAsync(db, adapter, 100m, "null-response-key");
+
+        Assert.Equal("Unknown", outcome.Payment.State);
+
+        await using var verify = NewContext();
+        var payment = await verify.Payments.AsNoTracking().SingleAsync(item => item.Id == outcome.Payment.PaymentId);
+        Assert.True(payment.AwaitingReconciliation);
+
+        var hold = await verify.FundsHolds.AsNoTracking().SingleAsync(item => item.PaymentId == payment.Id);
+        Assert.Equal("ACTIVE", hold.Status);
+
+        var history = await verify.PaymentHistoryEvents
+            .AsNoTracking()
+            .SingleAsync(item => item.PaymentId == payment.Id &&
+                                 item.FromState == "SentToBiller" &&
+                                 item.ToState == "Unknown");
+        Assert.Equal("BILLER_NO_RESPONSE", history.ErrorCode);
+    }
+
+    [Fact]
+    public async Task Dispatch_preparation_failure_leaves_the_payment_in_FundsHeld()
+    {
+        var inquiryId = Guid.NewGuid();
+        await using (var setup = NewContext())
+        {
+            setup.BillInquiries.Add(new BillInquiry
+            {
+                Id = inquiryId,
+                ServiceId = _serviceId,
+                CustomerId = _customer.UserId,
+                FieldValues = "{ not valid json",
+                AmountDue = 100m,
+                Fee = 5m,
+                Total = 105m,
+                CreatedAt = DateTime.UtcNow
+            });
+            await setup.SaveChangesAsync();
+        }
+
+        var paymentId = await SeedPaymentAsync(inquiryId);
+        await CreateActiveHoldAsync(paymentId);
+        await SetPaymentStateAsync(paymentId, "FundsHeld");
+
+        await using var db = NewContext();
+        await Assert.ThrowsAnyAsync<JsonException>(
+            () => CreatePipeline(db, [new SimulatedBillerAdapter()]).ExecuteAsync(paymentId));
+
+        await using var verify = NewContext();
+        var payment = await verify.Payments.AsNoTracking().SingleAsync(item => item.Id == paymentId);
+        Assert.Equal("FundsHeld", payment.State);
+
+        var hold = await verify.FundsHolds.AsNoTracking().SingleAsync(item => item.PaymentId == paymentId);
+        Assert.Equal("ACTIVE", hold.Status);
+
+        // The SentToBiller marker must not be written when the request never left.
+        Assert.Equal(0, await verify.PaymentHistoryEvents.CountAsync(
+            item => item.PaymentId == paymentId && item.ToState == "SentToBiller"));
+    }
+
+    [Fact]
+    public async Task SentToBiller_payment_is_never_dispatched_again()
+    {
+        var paymentId = await SeedPaymentAsync();
+        await CreateActiveHoldAsync(paymentId);
+        await SetPaymentStateAsync(paymentId, "SentToBiller");
+
+        var calls = 0;
+        var adapter = new DelegateBillerAdapter("test", _ =>
+        {
+            calls++;
+            return BillerDispatchResult.Succeeded("must-not-be-used");
+        });
+
+        await using var db = NewContext();
+        await CreatePipeline(db, [adapter]).ExecuteAsync(paymentId);
+
+        Assert.Equal(0, calls);
+
+        await using var verify = NewContext();
+        var payment = await verify.Payments.AsNoTracking().SingleAsync(item => item.Id == paymentId);
+        Assert.Equal("SentToBiller", payment.State);
+
+        var hold = await verify.FundsHolds.AsNoTracking().SingleAsync(item => item.PaymentId == paymentId);
+        Assert.Equal("ACTIVE", hold.Status);
+    }
+
+    private async Task<CreatePaymentOutcome> ProcessAsync(
+        PayLinkDbContext db,
+        IBillerAdapter? adapter,
+        decimal amount,
+        string key)
+    {
+        var service = CreateService(db, adapter);
+        return await service.CreatePaymentAsync(NewRequest(amount, key));
+    }
+
+    private async Task<CreatePaymentOutcome> ProcessAsync(
+        PayLinkDbContext db,
+        IBillerAdapter[] adapters,
+        decimal amount,
+        string key)
+    {
+        var service = CreateService(db, adapters);
+        return await service.CreatePaymentAsync(NewRequest(amount, key));
+    }
+
+    private PaymentProcessingService CreateService(PayLinkDbContext db, IBillerAdapter? adapter) =>
+        CreateService(db, adapter is null ? [] : [adapter]);
+
+    private PaymentProcessingService CreateService(PayLinkDbContext db, IBillerAdapter[] adapters)
+    {
+        var pipeline = CreatePipeline(db, adapters);
+        return new PaymentProcessingService(db, pipeline);
+    }
+
+    private PaymentExecutionPipeline CreatePipeline(PayLinkDbContext db, IBillerAdapter[] adapters)
+    {
+        var walletRepository = new EfAccountsAndWalletRepository(db);
+        var walletService = new AccountsAndWalletService(walletRepository, _paymentActorContext);
+        var feeRepository = new EfFeesAndCommissionsRepository(db);
+        var feeService = new FeesAndCommissionsService(
+            feeRepository,
+            _paymentActorContext,
+            [
+                new FixedFeeStrategy(),
+                new PercentageFeeStrategy(),
+                new TieredFeeStrategy(),
+                new PromotionalFeeStrategy()
+            ],
+            walletRepository,
+            TimeProvider.System,
+            Options.Create(new FeesAndCommissionsOptions()));
+        var systemActorProvider = new PaymentSystemActorProvider(
+            db,
+            Options.Create(new PaymentsOptions()),
+            TimeProvider.System);
+        var registry = new BillerAdapterRegistry(adapters);
+
+        return new PaymentExecutionPipeline(
+            db,
+            walletService,
+            feeService,
+            registry,
+            systemActorProvider,
+            _paymentActorContext,
+            TimeProvider.System,
+            Options.Create(new PaymentsOptions()));
+    }
+
+    private AccountsAndWalletService CreateWalletService(PayLinkDbContext db) =>
+        new(new EfAccountsAndWalletRepository(db), _paymentActorContext);
+
+    private async Task<Guid> SeedPaymentAsync(
+        Guid? inquiryId = null,
+        string state = "Initiated",
+        string? rejectionReason = null)
+    {
+        await using var db = NewContext();
+        var now = DateTime.UtcNow;
+        var payment = new Payment
+        {
+            Id = Guid.NewGuid(),
+            Reference = $"PL-TEST-{Guid.NewGuid():N}",
+            CustomerId = _customer.UserId,
+            ServiceId = _serviceId,
+            InquiryId = inquiryId,
+            Amount = 100m,
+            Fee = 5m,
+            Total = 105m,
+            CommissionAmount = 0m,
+            State = state,
+            RejectionReason = rejectionReason,
+            AwaitingReconciliation = false,
+            MinAmountSnapshot = 1m,
+            MaxAmountSnapshot = 10_000m,
+            CreatedAt = now,
+            UpdatedAt = now
+        };
+        db.Payments.Add(payment);
+        await db.SaveChangesAsync();
+        return payment.Id;
+    }
+
+    private async Task CreateActiveHoldAsync(Guid paymentId, decimal amount = 105m)
+    {
+        await using var db = NewContext();
+        var walletService = CreateWalletService(db);
+        await walletService.HoldFundsAsync(
+            new HoldFundsRequest(
+                _customer.UserId,
+                paymentId,
+                _customer.UserId,
+                amount,
+                "EGP",
+                "Test hold."));
+    }
+
+    private async Task SetPaymentStateAsync(
+        Guid paymentId,
+        string state,
+        string? rejectionReason = null)
+    {
+        await using var db = NewContext();
+        var payment = await db.Payments.SingleAsync(item => item.Id == paymentId);
+        payment.State = state;
+        payment.RejectionReason = rejectionReason ?? payment.RejectionReason;
+        payment.UpdatedAt = DateTime.UtcNow;
+        await db.SaveChangesAsync();
+    }
+
+    private async Task MarkHoldReleasedAsync(Guid paymentId)
+    {
+        await using var db = NewContext();
+        var hold = await db.FundsHolds.SingleAsync(item => item.PaymentId == paymentId);
+        hold.Status = "RELEASED";
+        db.LedgerEntries.Add(new LedgerEntry
+        {
+            Id = Guid.NewGuid(),
+            WalletId = hold.WalletId,
+            PaymentId = paymentId,
+            HoldId = hold.Id,
+            Type = "RELEASE",
+            Amount = hold.Amount,
+            Currency = "EGP",
+            Reason = "Simulated release.",
+            CreatedAt = DateTime.UtcNow
+        });
+        await db.SaveChangesAsync();
+    }
+
+    private CreatePaymentRequest NewRequest(decimal amount, string key, Guid? agentId = null) =>
+        new(_customer.UserId, _serviceId, amount, key, agentId);
+
+    private async Task<string> LoadRejectionReasonAsync(Guid paymentId)
+    {
+        await using var db = NewContext();
+        return await db.Payments
+            .AsNoTracking()
+            .Where(item => item.Id == paymentId)
+            .Select(item => item.RejectionReason)
+            .SingleAsync() ?? string.Empty;
+    }
+
+    private PayLinkDbContext NewContext() => new(_options);
+
+    private void SeedCatalog(PayLinkDbContext db)
+    {
+        db.Billers.Add(new Biller
+        {
+            Id = _billerId,
+            Code = "TEST-BILLER",
+            Name = "Test biller",
+            ServiceType = "Electricity",
+            Protocol = "REST",
+            Status = "ACTIVE",
+            AdapterKey = "test"
+        });
+        db.BillerServices.Add(new BillerService
+        {
+            Id = _serviceId,
+            BillerId = _billerId,
+            Name = "Test service",
+            MinAmount = 1m,
+            MaxAmount = 10_000m,
+            Status = "ACTIVE"
+        });
+        db.SaveChanges();
+    }
+
+    private void SeedFeeRule(PayLinkDbContext db, decimal fee)
+    {
+        db.FeeRules.Add(new FeeRule
+        {
+            Id = Guid.NewGuid(),
+            ServiceId = _serviceId,
+            Type = FeeRuleType.Fixed.ToString(),
+            Value = fee,
+            MinFee = 0m,
+            Tiers = "[]"
+        });
+        db.SaveChanges();
+    }
+
+    private sealed class DelegateBillerAdapter : IBillerAdapter
+    {
+        private readonly string _adapterKey;
+        private readonly Func<BillerDispatchRequest, BillerDispatchResult> _send;
+
+        public DelegateBillerAdapter(
+            string adapterKey,
+            Func<BillerDispatchRequest, BillerDispatchResult> send)
+        {
+            _adapterKey = adapterKey;
+            _send = send;
+        }
+
+        public bool CanHandle(string adapterKey) =>
+            string.Equals(adapterKey, _adapterKey, StringComparison.OrdinalIgnoreCase);
+
+        public Task<BillerDispatchResult> SendAsync(
+            BillerDispatchRequest request,
+            CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return Task.FromResult(_send(request));
+        }
+    }
+}

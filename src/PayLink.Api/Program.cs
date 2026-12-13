@@ -15,6 +15,10 @@ using PayLink.Api.Modules.Notifications.Application.Services;
 using PayLink.Api.Modules.Notifications.Infrastructure.Providers;
 using PayLink.Api.Modules.Notifications.Infrastructure.Background;
 using PayLink.Api.Modules.Notifications.Application.DTOs;
+using PayLink.Api.Modules.BillerCatalog.DependencyInjection;
+using PayLink.Api.Modules.BillerCatalog.Presentation;
+using PayLink.Api.Modules.BillerIntegration.DependencyInjection;
+using PayLink.Api.Modules.BillerIntegration.Presentation;
 using PayLink.Api.Modules.Payments.Application.Configuration;
 using PayLink.Api.Modules.Payments.Application.Interfaces;
 using PayLink.Api.Modules.Payments.Application.Services;
@@ -23,9 +27,13 @@ using PayLink.Api.Modules.Payments.Infrastructure.Billers;
 using PayLink.Api.Modules.Payments.Infrastructure.Security;
 
 var builder = WebApplication.CreateBuilder(args);
+var connectionString = DatabaseConnectionStringConfiguration.GetRequiredConnectionString(builder.Configuration);
 
 builder.Services.AddDbContext<PayLinkDbContext>(options =>
-    options.UseSqlServer(builder.Configuration.GetConnectionString("DefaultConnection")));
+    options.UseSqlServer(connectionString));
+
+builder.Services.AddBillerCatalog();
+builder.Services.AddBillerIntegration(builder.Configuration);
 
 builder.Services.AddScoped<IAccountsAndWalletRepository, EfAccountsAndWalletRepository>();
 builder.Services.AddScoped<IAccountsAndWalletService, AccountsAndWalletService>();
@@ -153,5 +161,8 @@ app.MapGet("/api/notifications/customer/{customerId:guid}",
 
         return Results.Ok(result);
     });
+
+app.MapBillerCatalogEndpoints();
+app.MapBillerIntegrationCallbacks();
 
 app.Run();

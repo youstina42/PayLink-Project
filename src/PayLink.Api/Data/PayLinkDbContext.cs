@@ -55,7 +55,7 @@ public class PayLinkDbContext : DbContext
         modelBuilder.Entity<LedgerEntry>().ToTable("LEDGER_ENTRIES");
         modelBuilder.Entity<FundsHold>().ToTable("FUNDS_HOLDS");
         modelBuilder.Entity<TopUp>().ToTable("TOP_UPS");
-        modelBuilder.Entity<Biller>().ToTable("BILLERS");
+        modelBuilder.Entity<Biller>().ToTable("BILLERS", table => table.UseSqlOutputClause(false));
         modelBuilder.Entity<BillerService>().ToTable("BILLER_SERVICES");
         modelBuilder.Entity<RequiredField>().ToTable("REQUIRED_FIELDS");
         modelBuilder.Entity<BillInquiry>().ToTable("BILL_INQUIRIES");

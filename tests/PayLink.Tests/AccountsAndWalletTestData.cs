@@ -126,7 +126,7 @@ internal static class AccountsAndWalletTestData
         {
             Id = billerId,
             Code = $"TEST-{Guid.NewGuid():N}",
-            Name = "Test biller",
+            Name = $"Test biller {Guid.NewGuid():N}",
             ServiceType = "Utility",
             Protocol = "REST",
             Status = "ACTIVE",

@@ -7,6 +7,9 @@ on:
 jobs:
   build-test:
     runs-on: ubuntu-latest
+    env:
+      PAYLINK_CI_SQL_PASSWORD: "CI-Only-Strong-Password-2026!"
+      PAYLINK_CI_CALLBACK_SECRET: "CI-Only-TopUpNet-Callback-Secret"
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -25,5 +28,47 @@ jobs:
       - name: Build
         run: dotnet build PayLink.sln -c Release --no-restore
 
-      - name: Test
+      - name: Create temporary Docker Compose environment
+        env:
+          PAYLINK_CI_SQL_PASSWORD: ${{ env.PAYLINK_CI_SQL_PASSWORD }}
+          PAYLINK_CI_CALLBACK_SECRET: ${{ env.PAYLINK_CI_CALLBACK_SECRET }}
+        run: |
+          printf '%s\n' \
+            "MSSQL_SA_PASSWORD=$PAYLINK_CI_SQL_PASSWORD" \
+            "ASPNETCORE_ENVIRONMENT=Development" \
+            "TOPUPNET_CALLBACK_SECRET=$PAYLINK_CI_CALLBACK_SECRET" \
+            "TOPUPNET_MOCK_CALLBACK_URL=http://host.docker.internal:8080/api/biller-callbacks/topupnet" \
+            > "$RUNNER_TEMP/paylink-compose.env"
+
+      - name: Start Docker mocks and API
+        run: docker compose --env-file "$RUNNER_TEMP/paylink-compose.env" up -d --build
+
+      - name: Wait for services
+        run: |
+          for attempt in {1..60}; do
+            if curl --fail --silent http://localhost:8080/health &&
+               curl --fail --silent http://localhost:5101/health &&
+               curl --fail --silent http://localhost:5102/health &&
+               curl --fail --silent http://localhost:5103/health; then
+              exit 0
+            fi
+            sleep 2
+          done
+          exit 1
+
+      - name: Unit and non-Docker tests
         run: dotnet test PayLink.sln -c Release --no-build
+
+      - name: Docker provider integration tests
+        env:
+          PAYLINK_PROVIDER_INTEGRATION_TESTS: "1"
+          PAYLINK_ELECTROCO_URL: "http://localhost:5101"
+          PAYLINK_AQUACO_URL: "http://localhost:5102"
+          PAYLINK_TOPUPNET_URL: "http://localhost:5103"
+          PAYLINK_TOPUPNET_CALLBACK_URL: "http://host.docker.internal:8080/api/biller-callbacks/topupnet"
+        run: dotnet test tests/PayLink.Tests/PayLink.Tests.csproj -c Release --no-build --filter "FullyQualifiedName~DockerProviderIntegrationTests"
+
+      - name: SQL Server integration tests
+        env:
+          PAYLINK_TEST_SQLSERVER: "Server=localhost,1433;Database=master;User Id=sa;Password=${{ env.PAYLINK_CI_SQL_PASSWORD }};TrustServerCertificate=True"
+        run: dotnet test tests/PayLink.Tests/PayLink.Tests.csproj -c Release --no-build --filter "FullyQualifiedName~SqlServerIntegration|FullyQualifiedName~BillerCatalogEndpointsTests"

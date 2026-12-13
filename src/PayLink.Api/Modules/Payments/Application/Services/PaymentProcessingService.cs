@@ -31,7 +31,9 @@ namespace PayLink.Api.Modules.Payments.Application.Services;
 /// deliberately does not re-run the pipeline, because a duplicate request must
 /// never execute twice. Recovery needs a claim/lease marker on the payment and is
 /// deferred to Task 4; until then this limitation is documented rather than
-/// worked around with an unsafe retry.
+/// worked around with an unsafe retry. Replays do repair terminal payments
+/// (Completed/Failed) whose wallet outcome did not commit, because those branches
+/// only retry idempotent capture/release and never dispatch.
 ///
 /// Not found / conflict surface: <see cref="PaymentIdempotencyConflictException"/>
 /// will map to HTTP 409 Conflict when the API endpoint is added (Task 8). The
@@ -303,6 +305,22 @@ public sealed class PaymentProcessingService : IPaymentProcessingService
             .SingleOrDefaultAsync(candidate => candidate.Id == existing.PaymentId, cancellationToken)
             ?? throw new InvalidOperationException(
                 "The stored idempotency key references a payment that no longer exists.");
+
+        // Terminal repair only. Completed/Failed are the only states ExecuteAsync
+        // treats as polish-only branches: capture/release is idempotent by
+        // (hold id, ledger type), and Failed -> Refunded is idempotent because the
+        // transition is skipped when the state already matches. Initiated and
+        // FundsHeld are deliberately not re-executed here: without an atomic dispatch
+        // claim (Task 4) a replay could race the original request and dispatch twice.
+        if (string.Equals(payment.State, PaymentStates.Completed, StringComparison.Ordinal) ||
+            string.Equals(payment.State, PaymentStates.Failed, StringComparison.Ordinal))
+        {
+            await _executionPipeline.ExecuteAsync(payment.Id, cancellationToken);
+
+            payment = await _dbContext.Payments
+                .AsNoTracking()
+                .SingleAsync(candidate => candidate.Id == existing.PaymentId, cancellationToken);
+        }
 
         return new CreatePaymentOutcome(ToResult(payment), IsReplay: true);
     }
@@ -639,6 +657,16 @@ public sealed class PaymentProcessingService : IPaymentProcessingService
                 tracked.TransitionTo(PaymentState.Rejected);
                 tracked.RejectionReason = $"{exception.Code}: {exception.Message}";
                 tracked.UpdatedAt = context.OccurredAtUtc;
+                _dbContext.PaymentHistoryEvents.Add(new PaymentHistoryEvent
+                {
+                    Id = Guid.NewGuid(),
+                    PaymentId = tracked.Id,
+                    FromState = PaymentStates.Initiated,
+                    ToState = PaymentStates.Rejected,
+                    At = context.OccurredAtUtc,
+                    BillerResponse = null,
+                    ErrorCode = exception.Code
+                });
                 await _dbContext.SaveChangesAsync(cancellationToken);
 
                 return ToResult(tracked);

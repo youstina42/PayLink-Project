@@ -15,9 +15,12 @@ using PayLink.Api.Modules.Notifications.Application.Services;
 using PayLink.Api.Modules.Notifications.Infrastructure.Providers;
 using PayLink.Api.Modules.Notifications.Infrastructure.Background;
 using PayLink.Api.Modules.Notifications.Application.DTOs;
+using PayLink.Api.Modules.Payments.Application.Configuration;
 using PayLink.Api.Modules.Payments.Application.Interfaces;
 using PayLink.Api.Modules.Payments.Application.Services;
 using PayLink.Api.Modules.Payments.Application.Services.FraudChecks;
+using PayLink.Api.Modules.Payments.Infrastructure.Billers;
+using PayLink.Api.Modules.Payments.Infrastructure.Security;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -27,7 +30,13 @@ builder.Services.AddDbContext<PayLinkDbContext>(options =>
 builder.Services.AddScoped<IAccountsAndWalletRepository, EfAccountsAndWalletRepository>();
 builder.Services.AddScoped<IAccountsAndWalletService, AccountsAndWalletService>();
 builder.Services.AddHttpContextAccessor();
-builder.Services.AddScoped<IAccountsAndWalletActorContext, HttpAccountsAndWalletActorContext>();
+builder.Services.AddScoped<HttpAccountsAndWalletActorContext>();
+builder.Services.AddScoped<PaymentActorContext>(serviceProvider =>
+    new PaymentActorContext(serviceProvider.GetRequiredService<HttpAccountsAndWalletActorContext>()));
+builder.Services.AddScoped<IAccountsAndWalletActorContext>(serviceProvider =>
+    serviceProvider.GetRequiredService<PaymentActorContext>());
+builder.Services.AddScoped<IPaymentActorScopeFactory>(serviceProvider =>
+    serviceProvider.GetRequiredService<PaymentActorContext>());
 builder.Services.AddScoped<IFeesAndCommissionsRepository, EfFeesAndCommissionsRepository>();
 builder.Services.AddScoped<IFeesAndCommissionsService, FeesAndCommissionsService>();
 
@@ -48,6 +57,15 @@ builder.Services.AddScoped<IFraudCheck, BlockedAccountFraudCheck>();
 builder.Services.AddScoped<IFraudCheck, DailyLimitFraudCheck>();
 builder.Services.AddScoped<IFraudCheck, VelocityFraudCheck>();
 builder.Services.AddScoped<IFraudCheckChain, FraudCheckChain>();
+
+// Payment processing pipeline (Person 3, Task 1)
+builder.Services.Configure<PaymentsOptions>(
+    builder.Configuration.GetSection(PaymentsOptions.SectionName));
+builder.Services.AddScoped<IBillerAdapter, SimulatedBillerAdapter>();
+builder.Services.AddScoped<IBillerAdapterRegistry, BillerAdapterRegistry>();
+builder.Services.AddScoped<IPaymentSystemActorProvider, PaymentSystemActorProvider>();
+builder.Services.AddScoped<IPaymentExecutionPipeline, PaymentExecutionPipeline>();
+builder.Services.AddScoped<IPaymentProcessingService, PaymentProcessingService>();
 
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddOpenApi();

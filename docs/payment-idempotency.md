@@ -52,10 +52,10 @@ Input names currently use `RequiredField.Label` as a temporary key until a stabl
 > **not passed** to `IPaymentExecutionPipeline`: the pipeline receives only the
 > payment id, and `PAYMENTS` has no biller-input column. For inquiry-based
 > payments the inputs remain discoverable through
-> `Payment.InquiryId → BILL_INQUIRIES.field_values`. Persisting and executing
-> direct-payment inputs is deferred to **Task 1** and would require an approved
-> migration. This is an accepted scope limitation of the GREEN slice, not a
-> completed feature.
+> `Payment.InquiryId → BILL_INQUIRIES.field_values`. Persisting and dispatching
+> direct-payment inputs is **not included in the current scope**; it requires a
+> separately agreed requirement/design decision (and any approved migration)
+> before implementation.
 
 ## Concurrency
 
@@ -73,24 +73,29 @@ payment id it generated and never the winning payment.
 The InMemory tests prove application-level race handling only. Real uniqueness and
 concurrency are proven by `PaymentIdempotencySqlServerIntegrationTests`.
 
-## Known crash window and pipeline failures
+## Known crash windows and targeted repair
 
 The approved sequence persists the `Payment` and `IdempotencyKey`, then executes
-the pipeline. Two cases leave the payment in `Initiated`; in both, no funds are
-held and no biller was called:
+the pipeline. A replay never re-executes an `Initiated` or `FundsHeld` payment
+because there is still no atomic dispatch claim/lease (Task 4).
 
-- the process stops after the save but before `IPaymentExecutionPipeline.ExecuteAsync` runs;
-- `IPaymentExecutionPipeline.ExecuteAsync` throws after the save has been committed.
-
-In both cases retries replay the stored `Initiated` payment and deliberately do
-**not** rerun the pipeline, because a duplicate request must never execute twice.
-The payment therefore stays `Initiated` until it is recovered.
-
-Safe recovery needs a claim/lease marker (for example
-`PAYMENTS.ExecutionClaimedAt` plus an atomic claim on `State = 'Initiated'`) so a
-resume worker can distinguish "crashed" from "still processing". That is Task 4
-work and requires an approved migration. Until then the limitation is documented
-and no unsafe automatic retry is attempted.
+- **Stops before `ExecuteAsync` runs:** the payment stays `Initiated` with no hold
+  and no biller call. A retry replays it without executing the pipeline; recovery
+  still needs the Task 4 claim.
+- **Crash after the hold commits but before `Initiated -> FundsHeld` commits:**
+  the payment is `Initiated` with an `ACTIVE` hold. When the pipeline is executed
+  explicitly, it detects the existing hold, reuses the persisted fee/total, repairs
+  the state to `FundsHeld`, and resumes dispatch without holding a second time. It
+  is deliberately **not** triggered automatically from replay: without a claim a
+  replay could race the original request and dispatch twice.
+- **Crash after `Completed`/`Failed` commits but before capture/release commits:**
+  a replay repairs the terminal payment because capture/release is idempotent by
+  `(HoldId, Type)`. `Failed` is also moved to `Refunded` with its history entry.
+  `Completed` and `Failed` are the only states re-executed from a replay.
+- **`FundsHeld` but the biller is unavailable:** the approved state diagram has no
+  `FundsHeld -> Failed/Refunded` transition. The hold is retained and a blocker is
+  surfaced for retry or reconciliation; funds are never released while the payment
+  stays `FundsHeld`.
 
 ## Accepted scope limitations
 
@@ -99,12 +104,14 @@ The following limits are explicitly approved for this GREEN slice. They are
 
 1. **Direct-payment inputs:** `BillerInputs` participate in the request fingerprint
    only. They are not persisted and are not passed to the execution pipeline.
-   Persisting and executing them is deferred to **Task 1** (approved migration
-   required).
-2. **Pipeline failure recovery:** if the pipeline never completes (process crash or
-   a thrown exception) after the Payment and IdempotencyKey are persisted, the
-   payment remains `Initiated` and a retry replays it without re-executing the
-   pipeline. Recovery and retry semantics are deferred to **Task 4**.
+   Persisting and dispatching them is **not included in the current scope**; it
+   requires a separately agreed requirement/design decision (and any approved
+   migration).
+2. **Pipeline failure recovery:** a payment that crashes before any hold exists
+   still remains `Initiated`, and a retry replays it without re-executing the
+   pipeline. Automatic retry/claim semantics are deferred to **Task 4**. Terminal
+   wallet-outcome repair is implemented, but a `FundsHeld` payment whose biller is
+   unavailable remains blocked until retry or reconciliation resolves it.
 
 These limitations do not affect the idempotency guarantees covered by the approved
 unit and SQL Server tests: one payment per key, one pipeline execution per new
@@ -138,6 +145,6 @@ never silently weakened or removed.
 
 ## Dependency injection
 
-`PaymentProcessingService` is not registered in `Program.cs` yet. The real
-`IPaymentExecutionPipeline` does not exist until Task 1, and the API must keep
-starting without a fake pipeline in production.
+`PaymentProcessingService` and `IPaymentExecutionPipeline` are registered as scoped
+services in `Program.cs` (Person 3, Task 1). The API still does not map payment
+endpoints; those arrive with Task 8.

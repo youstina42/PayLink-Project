@@ -1,15 +1,18 @@
+
 name: CI
 
 on:
-    push:
-    pull_request:
+  push:
+  pull_request:
 
 jobs:
   build-test:
     runs-on: ubuntu-latest
+
     env:
       PAYLINK_CI_SQL_PASSWORD: "CI-Only-Strong-Password-2026!"
       PAYLINK_CI_CALLBACK_SECRET: "CI-Only-TopUpNet-Callback-Secret"
+
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -72,3 +75,37 @@ jobs:
         env:
           PAYLINK_TEST_SQLSERVER: "Server=localhost,1433;Database=master;User Id=sa;Password=${{ env.PAYLINK_CI_SQL_PASSWORD }};TrustServerCertificate=True"
         run: dotnet test tests/PayLink.Tests/PayLink.Tests.csproj -c Release --no-build --filter "FullyQualifiedName~SqlServerIntegration|FullyQualifiedName~BillerCatalogEndpointsTests"
+
+      # Domain coverage check: CI fails if line coverage is below 70%.
+      - name: Domain coverage (70% minimum)
+        run: >
+          dotnet test tests/PayLink.Tests/PayLink.Tests.csproj
+          -c Release
+          --no-build
+          /p:CollectCoverage=true
+          /p:CoverletOutput=./TestResults/domain-coverage/
+          /p:CoverletOutputFormat=cobertura
+          /p:Threshold=70
+          /p:ThresholdType=line
+          /p:ThresholdStat=Total
+          "/p:Include=[PayLink.Api]PayLink.Api.Modules.*.Domain.*"
+
+      - name: Install ReportGenerator
+        if: always()
+        run: dotnet tool install --global dotnet-reportgenerator-globaltool
+
+      - name: Generate HTML coverage report
+        if: always() && hashFiles('tests/PayLink.Tests/TestResults/domain-coverage/coverage.cobertura.xml') != ''
+        run: >
+          reportgenerator
+          -reports:"tests/PayLink.Tests/TestResults/domain-coverage/coverage.cobertura.xml"
+          -targetdir:"coverage-report"
+          -reporttypes:Html
+
+      - name: Upload domain coverage report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: PayLink-Domain-Coverage
+          path: coverage-report/
+          if-no-files-found: ignore

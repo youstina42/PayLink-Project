@@ -1,62 +1,100 @@
 ```mermaid
 sequenceDiagram
 autonumber
-actor Requester as Customer / Agent
-participant Payment
-participant IdempotencyKey
-participant BillerService
-participant FraudCheck
+actor Caller as Internal caller
+participant Processing as PaymentProcessingService
+participant KeyStore as Idempotency key store
+participant Fraud as FraudCheckChain
+participant Checks as Blocked / Velocity / Daily limit
+participant Pipeline as PaymentExecutionPipeline
+participant Catalog as Biller Catalog
+participant Fees as Fees and Commissions
 participant Wallet
-participant BillerAdapter
+participant Adapter as Biller adapter
+participant Retry as PaymentRetryWorker
+participant Callback as TopUpNet callback processor
+participant Handoff as TopUpNetCallbackHandoff
 
-Requester->>Payment: confirm(idempotencyKey)
-Payment->>IdempotencyKey: findExistingPayment()
-IdempotencyKey-->>Payment: existing payment or none
-alt key already used
-    Payment-->>Requester: original payment result, no second hold
-else new request
-    Payment->>Payment: transitionTo(Initiated)
-    Payment->>BillerService: isAvailable()
-    BillerService-->>Payment: available or disabled
-    Payment->>BillerService: validateAmount(amount)
-    BillerService-->>Payment: valid or invalid
-    alt biller disabled or amount invalid
-        Payment->>Payment: transitionTo(Rejected)
-        Payment-->>Requester: rejected with reason, no money held
-    else validation passed
-        Payment->>FraudCheck: evaluate(payment)
-        FraudCheck-->>Payment: FraudResult
-        alt fraud check failed
-            Payment->>Payment: transitionTo(Rejected)
-            Payment-->>Requester: rejected with reason (limit or block)
-        else fraud checks passed
-            Payment->>Wallet: availableBalance()
-            Wallet-->>Payment: Money
-            alt balance less than total
-                Payment->>Payment: transitionTo(Rejected)
-                Payment-->>Requester: rejected, insufficient balance
-            else balance covers total
-                Payment->>Wallet: hold(total, payment)
-                Wallet-->>Payment: FundsHold
-                Payment->>Payment: transitionTo(FundsHeld)
-                Payment->>Payment: transitionTo(SentToBiller)
-                Note over Payment,BillerAdapter: adapter resolved earlier by Biller.resolveAdapter()
-                Payment->>BillerAdapter: pay(payment)
-                BillerAdapter-->>Payment: BillerResult
-                alt biller confirms
-                    Payment->>Payment: complete()
-                    Payment->>Wallet: capture(hold)
-                    Wallet-->>Payment: LedgerEntry
-                    Payment-->>Requester: Completed
-                else biller refuses
-                    Payment->>Payment: fail(reason)
-                    Payment->>Wallet: release(hold)
-                    Wallet-->>Payment: LedgerEntry
-                    Payment->>Payment: refund()
-                    Payment-->>Requester: Failed with clear reason
+Caller->>Processing: CreatePaymentAsync(CreatePaymentRequest)
+Processing->>Processing: validate, normalize key, resolve effective inputs,<br/>compute request fingerprint
+Processing->>KeyStore: find normalized key
+KeyStore-->>Processing: existing record or none
+alt matching key and request fingerprint
+    Processing-->>Caller: persisted PaymentResult (IsReplay=true)
+else key belongs to a different customer or request
+    Processing-->>Caller: PaymentIdempotencyConflictException
+else new key
+    Processing->>KeyStore: persist Initiated payment + key
+    Processing->>Fraud: EvaluateAsync(payment context)
+    Fraud->>Checks: evaluate in fixed order
+    alt blocked, velocity, or daily check rejects
+        Checks-->>Fraud: FraudCheckRejectedException
+        Fraud->>Processing: persist Rejected state + history
+        Processing-->>Caller: Rejected PaymentResult (IsReplay=false)
+    else all fraud checks pass
+        Fraud-->>Processing: accepted
+        Processing->>Pipeline: ExecuteAsync(paymentId)
+        Pipeline->>Catalog: resolve active service, biller, adapter
+        Catalog-->>Pipeline: validated adapter details
+        Pipeline->>Fees: calculate and persist fee + total
+        Fees-->>Pipeline: fee quote
+        Pipeline->>Wallet: hold(total = amount + fee)
+        alt insufficient funds or hold rejected
+            Wallet-->>Pipeline: failure
+            Pipeline->>Pipeline: Initiated → Rejected
+            Pipeline-->>Processing: payment outcome
+            Processing-->>Caller: Rejected PaymentResult
+        else hold succeeds
+            Wallet-->>Pipeline: active hold
+            Pipeline->>Pipeline: Initiated → FundsHeld
+            Pipeline->>Pipeline: prepare inputs and dispatch request
+            Pipeline->>Pipeline: FundsHeld → SentToBiller
+            Pipeline->>Adapter: SendAsync(reference, service, amount, inputs)
+            alt biller confirms immediately
+                Adapter-->>Pipeline: Succeeded
+                Pipeline->>Pipeline: SentToBiller → Completed
+                Pipeline->>Wallet: capture hold
+                Pipeline-->>Processing: completed result
+            else biller definitively refuses
+                Adapter-->>Pipeline: Failed
+                Pipeline->>Pipeline: SentToBiller → Failed
+                Pipeline->>Wallet: release hold
+                Pipeline->>Pipeline: Failed → Refunded
+                Note over Pipeline: Current synchronous/retry failure path queues an SMS.
+            else accepted for later callback
+                Adapter-->>Pipeline: Pending
+                Note over Pipeline,Adapter: Remains SentToBiller; hold stays active.
+                Adapter-->>Callback: signed success/failed callback later
+                Callback->>Handoff: validated normalized callback
+                Handoff->>Handoff: deduplicate event ID and check payment state
+                alt callback success
+                    Handoff->>Handoff: SentToBiller/Unknown → Completed
+                    Handoff->>Wallet: capture hold
+                else callback failure
+                    Handoff->>Handoff: SentToBiller/Unknown → Failed → Refunded
+                    Handoff->>Wallet: release hold
+                    Note over Handoff: Callback failure does not currently queue the payment-failure SMS.
                 end
+            else timeout, exception, cancellation or ambiguous result
+                Adapter-->>Pipeline: no definitive result
+                Pipeline->>Pipeline: SentToBiller → Unknown
+                Note over Pipeline,Wallet: Hold remains active.
+                Pipeline->>Retry: persist retry due in 1 minute
+                loop up to 3 unresolved retries
+                    Retry->>Adapter: re-query using same payment reference
+                    Adapter-->>Retry: success, refusal, or still unknown
+                    Note over Retry: Further unresolved attempts are scheduled after 5, then 15 minutes.
+                end
+                Note over Retry: After the third unresolved retry, mark awaiting reconciliation. Reconciliation is not implemented.
             end
+            Processing-->>Caller: stored PaymentResult (IsReplay=false)
         end
     end
 end
 ```
+
+`CreatePaymentAsync` is an application-service call only; this sequence does not
+represent a publicly available REST endpoint. The caller must not interpret an
+`Unknown` result as failure or release the held funds. See
+[payment-processing.md](../../payment-processing.md) for the full state and
+implementation notes.

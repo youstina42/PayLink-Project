@@ -11,11 +11,16 @@ public sealed record RegisterCustomerRequest(
     string Password,
     string Currency,
     Guid RegistrationOperationId,
-    string MobileNumber);
+    string MobileNumber,
+    string? EmailAddress = null);
 
 public sealed record UpdateCustomerMobileNumberRequest(
     Guid CustomerId,
     string MobileNumber);
+
+public sealed record UpdateCustomerEmailAddressRequest(
+    Guid CustomerId,
+    string? EmailAddress);
 
 public sealed record CustomerRegistrationDto(
     Guid CustomerId,

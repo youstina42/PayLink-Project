@@ -1,4 +1,3 @@
-
 using Microsoft.Extensions.Logging;
 using PayLink.Api.Modules.Notifications.Application.Interfaces;
 using PayLink.Api.Modules.Notifications.Domain;
@@ -23,7 +22,7 @@ public sealed class SmsNotificationSender : INotificationSender
         CancellationToken cancellationToken = default)
     {
         _logger.LogInformation(
-            "SMS sent to {Recipient}: {Message}",
+            "SMS notification simulated for {Recipient}: {Message}",
             recipient,
             message);
 
@@ -49,7 +48,7 @@ public sealed class EmailNotificationSender : INotificationSender
         CancellationToken cancellationToken = default)
     {
         _logger.LogInformation(
-            "Email sent to {Recipient}: {Message}",
+            "Email notification simulated for {Recipient}: {Message}",
             recipient,
             message);
 
@@ -75,7 +74,7 @@ public sealed class PushNotificationSender : INotificationSender
         CancellationToken cancellationToken = default)
     {
         _logger.LogInformation(
-            "Push notification sent to {Recipient}: {Message}",
+            "Push notification simulated for {Recipient}: {Message}",
             recipient,
             message);
 

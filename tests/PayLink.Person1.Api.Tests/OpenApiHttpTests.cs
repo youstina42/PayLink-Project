@@ -9,7 +9,7 @@ namespace PayLink.Person1.Api.Tests;
 public sealed class OpenApiHttpTests
 {
     [Fact]
-    public async Task Generated_openapi_contains_all_twenty_mapped_operations_and_their_contracts()
+    public async Task Generated_openapi_contains_all_twenty_one_mapped_operations_and_their_contracts()
     {
         await using var host = await Person1ApiTestHost.StartAsync();
         using var response = await host.Client.GetAsync("/openapi/v1.json");
@@ -21,6 +21,7 @@ public sealed class OpenApiHttpTests
             ("/api/accounts/customers", "post", "RegisterCustomer"),
             ("/api/accounts/customers/{customerId}", "get", "GetCustomer"),
             ("/api/accounts/customers/{customerId}/mobile-number", "put", "UpdateCustomerMobileNumber"),
+            ("/api/accounts/customers/{customerId}/email-address", "put", "UpdateCustomerEmailAddress"),
             ("/api/accounts/customers/{customerId}/wallet", "get", "GetWalletBalance"),
             ("/api/accounts/customers/{customerId}/wallet/transactions", "get", "GetWalletTransactionHistory"),
             ("/api/accounts/customers/{customerId}/verification", "put", "UpgradeCustomerVerification"),
@@ -50,7 +51,7 @@ public sealed class OpenApiHttpTests
         var generatedOperationCount = paths.EnumerateObject()
             .SelectMany(path => path.Value.EnumerateObject())
             .Count(property => property.Name is "get" or "post" or "put" or "delete" or "patch");
-        Assert.Equal(20, generatedOperationCount);
+        Assert.Equal(21, generatedOperationCount);
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
 
         var registration = paths.GetProperty("/api/accounts/customers").GetProperty("post");

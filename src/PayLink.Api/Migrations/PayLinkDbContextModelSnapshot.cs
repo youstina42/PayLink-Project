@@ -348,6 +348,10 @@ namespace PayLink.Api.Migrations
                     b.Property<Guid>("UserId")
                         .HasColumnType("uniqueidentifier");
 
+                    b.Property<string>("EmailAddress")
+                        .HasMaxLength(320)
+                        .HasColumnType("nvarchar(320)");
+
                     b.Property<string>("MobileNumber")
                         .HasMaxLength(32)
                         .HasColumnType("nvarchar(32)");
@@ -548,6 +552,9 @@ namespace PayLink.Api.Migrations
                         .IsRequired()
                         .HasColumnType("nvarchar(max)");
 
+                    b.Property<int>("ChannelCode")
+                        .HasColumnType("int");
+
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("datetime2");
 
@@ -566,6 +573,9 @@ namespace PayLink.Api.Migrations
 
                     b.Property<DateTime?>("NextAttemptAt")
                         .HasColumnType("datetime2");
+
+                    b.Property<Guid?>("PaymentHistoryEventId")
+                        .HasColumnType("uniqueidentifier");
 
                     b.Property<Guid>("PaymentId")
                         .HasColumnType("uniqueidentifier");
@@ -590,6 +600,10 @@ namespace PayLink.Api.Migrations
                     b.HasIndex("CustomerId");
 
                     b.HasIndex("PaymentId");
+
+                    b.HasIndex("PaymentHistoryEventId", "ChannelCode")
+                        .IsUnique()
+                        .HasFilter("[PaymentHistoryEventId] IS NOT NULL");
 
                     b.ToTable("NOTIFICATIONS", (string)null);
                 });
@@ -738,6 +752,18 @@ namespace PayLink.Api.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uniqueidentifier");
 
+                    b.Property<string>("Details")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("DifferenceType")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<decimal?>("PayLinkAmount")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("decimal(18,2)");
+
                     b.Property<string>("PaylinkStatus")
                         .IsRequired()
                         .HasColumnType("nvarchar(max)");
@@ -754,6 +780,10 @@ namespace PayLink.Api.Migrations
 
                     b.Property<bool>("Resolved")
                         .HasColumnType("bit");
+
+                    b.Property<decimal?>("SettlementAmount")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("decimal(18,2)");
 
                     b.Property<string>("SettlementStatus")
                         .IsRequired()
@@ -1196,6 +1226,11 @@ namespace PayLink.Api.Migrations
                         .HasForeignKey("CustomerId")
                         .OnDelete(DeleteBehavior.NoAction)
                         .IsRequired();
+
+                    b.HasOne("PayLink.Api.Data.PaymentHistoryEvent", null)
+                        .WithMany()
+                        .HasForeignKey("PaymentHistoryEventId")
+                        .OnDelete(DeleteBehavior.NoAction);
 
                     b.HasOne("PayLink.Api.Data.Payment", null)
                         .WithMany()

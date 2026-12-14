@@ -18,6 +18,7 @@ public class Customer
     public Guid UserId { get; set; }
     public string VerificationLevel { get; set; } = string.Empty;
     public string? MobileNumber { get; set; }
+    public string? EmailAddress { get; set; }
     public DateTime RegisteredAt { get; set; }
     public Guid? RegistrationOperationId { get; set; }
 }
@@ -318,7 +319,9 @@ public class Notification
 {
     public Guid Id { get; set; }
     public Guid PaymentId { get; set; }
+    public Guid? PaymentHistoryEventId { get; set; }
     public Guid CustomerId { get; set; }
+    public int ChannelCode { get; set; }
     public string Channel { get; set; } = string.Empty;
     public string Recipient { get; set; } = string.Empty;
     public string TemplateKey { get; set; } = string.Empty;
@@ -385,5 +388,9 @@ public class ReconciliationDifference
     public string Reference { get; set; } = string.Empty;
     public string SettlementStatus { get; set; } = string.Empty;
     public string PaylinkStatus { get; set; } = string.Empty;
+    public string DifferenceType { get; set; } = string.Empty;
+    public decimal? SettlementAmount { get; set; }
+    public decimal? PayLinkAmount { get; set; }
+    public string Details { get; set; } = string.Empty;
     public bool Resolved { get; set; }
 }

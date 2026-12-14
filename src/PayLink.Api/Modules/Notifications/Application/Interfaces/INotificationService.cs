@@ -10,6 +10,11 @@ public interface INotificationService
         CreateNotificationRequest request,
         CancellationToken cancellationToken = default);
 
+    Task<NotificationResponse> CreateForCustomerAsync(
+        Guid authenticatedCustomerId,
+        CreateNotificationRequest request,
+        CancellationToken cancellationToken = default);
+
     Task<NotificationResponse?> GetByIdAsync(
         Guid id,
         CancellationToken cancellationToken = default);

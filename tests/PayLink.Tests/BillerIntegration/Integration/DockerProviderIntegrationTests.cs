@@ -93,7 +93,7 @@ public sealed class DockerProviderIntegrationTests
     public async Task TopUpNet_mock_unknown_payment_callback_receives_temporary_failure()
     {
         var callbackUrl = Environment.GetEnvironmentVariable("PAYLINK_TOPUPNET_CALLBACK_URL")
-            ?? "http://host.docker.internal:8080/api/biller-callbacks/topupnet";
+            ?? "http://paylink-api:8080/api/biller-callbacks/topupnet";
         using var mockClient = CreateClient("PAYLINK_TOPUPNET_URL", "http://localhost:5103");
         var adapter = new TopUpNetAdapter(mockClient, callbackUrl);
         var clientReference = "topup-http-" + Guid.NewGuid().ToString("N");

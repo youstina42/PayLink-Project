@@ -17,10 +17,6 @@ using PayLink.Api.Modules.Payments.Application.DTOs;
 using PayLink.Api.Modules.Payments.Application.Interfaces;
 using PayLink.Api.Modules.Payments.Domain;
 using PayLink.Api.Modules.Payments.Infrastructure;
-using PayLink.Api.Modules.Notifications.Application.DTOs;
-using PayLink.Api.Modules.Notifications.Application.Interfaces;
-using PayLink.Api.Modules.Notifications.Domain;
-
 namespace PayLink.Api.Modules.Payments.Application.Services;
 
 /// <summary>
@@ -74,7 +70,6 @@ public sealed class PaymentExecutionPipeline : IPaymentExecutionPipeline, IPayme
     private readonly IPaymentActorScopeFactory _actorScopes;
     private readonly TimeProvider _timeProvider;
     private readonly PaymentsOptions _options;
-    private readonly INotificationService _notificationService;
     private readonly ILogger<PaymentExecutionPipeline> _logger;
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly TimeSpan _retryClaimLease;
@@ -89,7 +84,6 @@ public sealed class PaymentExecutionPipeline : IPaymentExecutionPipeline, IPayme
         IPaymentActorScopeFactory actorScopes,
         TimeProvider timeProvider,
         IOptions<PaymentsOptions> options,
-        INotificationService notificationService,
         ILogger<PaymentExecutionPipeline> logger,
         IServiceScopeFactory scopeFactory)
         : this(
@@ -101,7 +95,6 @@ public sealed class PaymentExecutionPipeline : IPaymentExecutionPipeline, IPayme
             actorScopes,
             timeProvider,
             options,
-            notificationService,
             logger,
             scopeFactory,
             DefaultRetryClaimLease,
@@ -118,7 +111,6 @@ public sealed class PaymentExecutionPipeline : IPaymentExecutionPipeline, IPayme
         IPaymentActorScopeFactory actorScopes,
         TimeProvider timeProvider,
         IOptions<PaymentsOptions> options,
-        INotificationService notificationService,
         ILogger<PaymentExecutionPipeline> logger,
         IServiceScopeFactory scopeFactory,
         TimeSpan retryClaimLease,
@@ -132,7 +124,6 @@ public sealed class PaymentExecutionPipeline : IPaymentExecutionPipeline, IPayme
         _actorScopes = actorScopes ?? throw new ArgumentNullException(nameof(actorScopes));
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
         _options = options?.Value ?? throw new ArgumentNullException(nameof(options));
-        _notificationService = notificationService ?? throw new ArgumentNullException(nameof(notificationService));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _scopeFactory = scopeFactory ?? throw new ArgumentNullException(nameof(scopeFactory));
         if (retryClaimLease <= TimeSpan.Zero ||
@@ -841,53 +832,10 @@ public sealed class PaymentExecutionPipeline : IPaymentExecutionPipeline, IPayme
             cancellationToken,
             billerResponse: "Held funds released to the customer.");
 
-        await QueueFailureNotificationAsync(payment, reason, cancellationToken);
-
         if (transaction is not null)
         {
             await transaction.CommitAsync(cancellationToken);
         }
-    }
-
-    private async Task QueueFailureNotificationAsync(
-        Payment payment,
-        string reason,
-        CancellationToken cancellationToken)
-    {
-        var recipient = await (
-            from customer in _dbContext.Customers.AsNoTracking()
-            join user in _dbContext.Users.AsNoTracking()
-                on customer.UserId equals user.Id
-            where customer.UserId == payment.CustomerId
-            select new { customer.MobileNumber, user.Name })
-            .SingleAsync(cancellationToken);
-
-        if (string.IsNullOrWhiteSpace(recipient.MobileNumber))
-        {
-            _logger.LogWarning(
-                "Payment failure SMS was not queued because the customer mobile number is missing.");
-            return;
-        }
-
-        var messageReason = string.IsNullOrWhiteSpace(reason)
-            ? "The biller refused the payment."
-            : reason;
-        await _notificationService.CreateAsync(
-            new CreateNotificationRequest(
-                payment.Id,
-                payment.CustomerId,
-                NotificationChannel.SMS,
-                recipient.MobileNumber,
-                "PaymentFailedWithReason",
-                new Dictionary<string, string>
-                {
-                    ["CustomerName"] = recipient.Name,
-                    ["PaymentReference"] = payment.Reference,
-                    ["Amount"] = payment.Amount.ToString("F2", CultureInfo.InvariantCulture),
-                    ["Currency"] = Currency,
-                    ["Reason"] = messageReason
-                }),
-            cancellationToken);
     }
 
     private async Task MarkUnknownAsync(

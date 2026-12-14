@@ -12,6 +12,10 @@ public interface IAccountsAndWalletService
         UpdateCustomerMobileNumberRequest request,
         CancellationToken cancellationToken = default);
 
+    Task UpdateCustomerEmailAddressAsync(
+        UpdateCustomerEmailAddressRequest request,
+        CancellationToken cancellationToken = default);
+
     Task<CustomerInformationDto?> GetCustomerAsync(
         Guid customerId,
         CancellationToken cancellationToken = default);

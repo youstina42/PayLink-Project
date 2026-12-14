@@ -1,11 +1,9 @@
 
-# PayLink — Phase 1
+# PayLink
 
 PayLink is a bill-payment and digital-wallet backend project developed as part of the Advanced Software Engineering year work project.
 
-The system is designed to allow customers to pay utility bills (electricity, water, mobile, and internet) from a digital wallet, either directly or through agents. The project focuses on reliable money handling, biller integration, payment tracking, and handling failures safely.
-
-> **Current scope:** This repository documents and prepares the Phase 1 requirements, design, and DevOps foundation. The remaining design diagrams are still being worked on. The complete payment system and its business functionality are part of Phase 2.
+The ASP.NET Core API supports wallet-backed bill payments, biller integrations, payment tracking and retries, customer notifications, and settlement reconciliation. The implementation uses SQL Server for durable financial and workflow records, and RabbitMQ to wake the asynchronous notification worker.
 
 ---
 
@@ -49,9 +47,24 @@ It includes:
 
 The requirements cover the project modules, including Accounts and Wallet, Biller Catalog, Payment Processing, Biller Integration, Fees and Commissions, Notifications, Fraud Checks, and Reconciliation.
 
+## Implemented modules
+
+- **Authentication** — short-lived JWT tokens issued from user ID and password credentials.
+- **Accounts and Wallet** — customer registration, wallets, ledger-backed balances, account controls, refunds, and wallet top-ups.
+- **Biller Catalog and Integration** — biller/service configuration, provider adapters, callback handling, and local biller mocks.
+- **Payment Processing** — idempotent payment execution, funds holds/capture/release, payment history, retries, and fraud checks.
+- **Fees and Commissions** — fee quotes, fee rules, promotions, and commission records.
+- **Notifications** — SMS, email, and push channel adapters, message templates, payment-event observation, RabbitMQ wake-ups, and retry/undelivered handling. Provider adapters are simulated.
+- **Reconciliation** — manual CSV settlement import, reference/status/amount matching, persisted reports, and support review of differences.
+
 ## Design Documentation
 
 The design source files are stored in [`docs/design/`](docs/design/). Diagrams are written in Mermaid so they can be reviewed and updated as the design develops.
+
+Notifications and Reconciliation implementation details, API routes, and the
+accepted event-processing ADR are documented in
+[`docs/notifications-and-reconciliation.md`](docs/notifications-and-reconciliation.md)
+and [`docs/adr/0001-notifications-and-reconciliation-event-processing.md`](docs/adr/0001-notifications-and-reconciliation-event-processing.md).
 
 | Diagram | File |
 |---|---|
@@ -71,11 +84,13 @@ The design source files are stored in [`docs/design/`](docs/design/). Diagrams a
 | Language | C# |
 | Database | Microsoft SQL Server 2022 |
 | ORM | Entity Framework Core |
+| Messaging | RabbitMQ |
+| Authentication | JWT bearer |
 | Containerization | Docker and Docker Compose |
 | CI | GitHub Actions |
 | Testing | xUnit |
 
-The selected backend technology is .NET. The database and application are prepared to run locally using Docker Compose.
+The API applies EF Core migrations at startup. Customer notifications are processed asynchronously so delivery failures do not interrupt payment execution.
 
 ## Repository Structure
 
@@ -83,109 +98,98 @@ The selected backend technology is .NET. The database and application are prepar
 PayLink-Project/
 ├── .github/
 │   └── workflows/
-│       └── ci.yml
+│       ├── ci.yml
+│       └── deploy.yml
 ├── docs/
+│   ├── adr/
 │   ├── design/
-│   │   ├── ClassDiagram.md
-│   │   ├── ER_Diagram.md
-│   │   ├── useCase.md
-|   |   |── Payment_State_Diagram
-│   │   └── SequenceDiagram/
-│   │       └── PayBill.md
-|   |       └── Refund_Sequence_Diagram.md
-│   ├── reports/
-│   │   └── phase-1-report.pdf
+│   ├── deployment.md
 │   ├── requirements.md
-│   └── prompt-log.md
+│   └── notifications-and-reconciliation.md
 ├── src/
 │   └── PayLink.Api/
 │       ├── Data/
-│       │   └── PayLinkDbContext.cs
+│       ├── Migrations/
+│       └── Modules/
 │       ├── Program.cs
 │       ├── Dockerfile
 │       └── PayLink.Api.csproj
 ├── tests/
 │   └── PayLink.Tests/
-│       ├── MoneyTests.cs
-│       └── PayLink.Tests.csproj
+│   └── PayLink.Person1.Api.Tests/
 ├── docker-compose.yml
 ├── PayLink.sln
 └── README.md
 ```
 
-## DevOps Foundation
+## API overview
 
-### Docker Compose
+The API is grouped by module. Important route families include:
 
-The current Docker Compose configuration starts:
+- `POST /api/auth/token` — issue a JWT access token.
+- `/api/accounts/*` — customer, account, and wallet operations.
+- `/api/billers/*` and `/api/biller-callbacks/*` — biller catalog and provider callbacks.
+- `/api/fees/*` and `/api/admin/fees/*` — fee quotes, rules, and promotions.
+- `/api/notifications/*` — authenticated notification creation and status/list retrieval. Customers can access only their own notifications; support/admin roles can access customer records.
+- `/api/reconciliation/*` — settlement import and report/difference review; requires an Admin, Support, or SupportEmployee token.
+- `GET /health` — API and database health.
 
-- **PayLink API** — ASP.NET Core application.
-- **SQL Server** — database service with a health check.
-- A persistent Docker volume for SQL Server data.
+In Development, OpenAPI is available at `GET /openapi/v1.json`. See the module documentation for notification and reconciliation request formats.
 
-### GitHub Actions
+## Docker Compose
 
-The current workflow is located at `.github/workflows/ci.yml`. It runs on pushes and performs:
+Compose starts the API, SQL Server 2022, RabbitMQ, and the ElectroCo, AquaCo, and TopUpNet mock billers. SQL Server and RabbitMQ use persistent volumes; SQL Server, RabbitMQ, and the mocks expose local health endpoints/ports.
 
-1. Checkout repository.
-2. Set up .NET 9.
-3. Restore dependencies.
-4. Check code formatting using `dotnet format`.
-5. Build the solution.
-6. Run the automated tests.
+Copy `.env.example` to `.env`, replace every placeholder with local-only values, and keep `.env` untracked:
 
-This is the Phase 1 CI foundation. Additional pipeline capabilities required for the final phase will be added as the project develops.
+```powershell
+Copy-Item .env.example .env
+```
+
+Set `JWT_SIGNING_KEY` to a private random value of at least 32 bytes. Never use the CI-only or example values outside local testing.
 
 ## Run Locally
 
 ### Prerequisites
 
 - [Git](https://git-scm.com/)
+- [.NET 9 SDK](https://dotnet.microsoft.com/download/dotnet/9.0)
 - [Docker Desktop](https://www.docker.com/products/docker-desktop/)
 
-### Start the application and database
+### Start the application
 
-```bash
-git clone https://github.com/youstina42/PayLink-Project.git
-cd PayLink-Project
+```powershell
 docker compose up --build
 ```
 
-After the containers start, open:
+After the containers are healthy, check:
 
 ```text
 http://localhost:8080/health
 ```
 
-The expected response is:
+The health endpoint returns JSON indicating API and database status. Stop the stack with `Ctrl+C`; remove containers with:
 
-```text
-PayLink is running
-```
-
-To stop the containers, press `Ctrl + C`. To stop and remove the containers created by Compose, run:
-
-```bash
+```powershell
 docker compose down
 ```
 
-The SQL Server data is stored in the `sqlserver_data` Docker volume and is not removed by the command above.
+The SQL Server and RabbitMQ data volumes are retained by this command.
 
-## Current Phase 1 Status
+## Tests and CI
 
-Phase 1 focuses on requirements, design, and the DevOps foundation. The current repository contains:
+Run the full solution tests locally:
 
-- Requirements documentation.
-- Initial Mermaid design diagrams.
-- A .NET 9 ASP.NET Core application skeleton.
-- SQL Server configuration through Entity Framework Core.
-- A Dockerfile and Docker Compose configuration.
-- A GitHub Actions workflow for formatting, building, and testing.
-- An xUnit test project.
-- A Phase 1 report PDF.
-- A prompt-log template.
+```powershell
+dotnet test PayLink.sln
+```
 
+The xUnit projects cover application/unit behavior, API contracts and authorization, payment workflows, notification retries, and reconciliation. SQL Server and Docker provider integration tests require their corresponding services.
 
-The current API is a starting skeleton; the full PayLink payment and wallet functionality is not yet implemented in this phase.
+GitHub Actions runs from `.github/workflows/ci.yml` on pushes and pull requests. It checks formatting, builds the solution, starts a temporary Compose environment, waits for service health, runs tests and provider/SQL integration checks, and enforces a **70% line-coverage threshold for domain classes**. That threshold is not an overall-application coverage target; the workflow uploads a coverage report artifact.
+
+After a successful CI run for a push to `main`, `.github/workflows/deploy.yml` deploys that tested commit to the configured Linux Docker host over SSH, checks `/health`, and restores the previous release if deployment or health verification fails. See [`docs/deployment.md`](docs/deployment.md) for VM setup, required GitHub secrets, and operational limits.
+
+The Compose stack includes simulated biller services for project development and demonstration; it is not configured to process real biller transactions. Compose-published ports bind to loopback, and the API should be exposed externally only through a separately configured HTTPS reverse proxy.
 
 

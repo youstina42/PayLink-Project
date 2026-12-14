@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using System.ComponentModel.DataAnnotations;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using PayLink.Api.Data;
@@ -42,6 +43,7 @@ public sealed class AccountsAndWalletService : IAccountsAndWalletService
 
         var currency = NormalizeCurrency(request.Currency);
         var mobileNumber = NormalizeMobileNumber(request.MobileNumber, nameof(request.MobileNumber));
+        var emailAddress = NormalizeEmailAddress(request.EmailAddress);
 
         if (request.RegistrationOperationId == Guid.Empty)
         {
@@ -73,6 +75,7 @@ public sealed class AccountsAndWalletService : IAccountsAndWalletService
                     UserId = user.Id,
                     VerificationLevel = VerificationLevel.Basic.ToString(),
                     MobileNumber = mobileNumber,
+                    EmailAddress = emailAddress,
                     RegisteredAt = now,
                     RegistrationOperationId = request.RegistrationOperationId
                 };
@@ -133,6 +136,32 @@ public sealed class AccountsAndWalletService : IAccountsAndWalletService
                 "Customer",
                 customer.UserId,
                 "Customer mobile number updated",
+                null,
+                null);
+            return true;
+        }, cancellationToken);
+    }
+
+    public async Task UpdateCustomerEmailAddressAsync(
+        UpdateCustomerEmailAddressRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        var emailAddress = NormalizeEmailAddress(request.EmailAddress);
+        await EnsureActorAsync(request.CustomerId, cancellationToken, CustomerRole);
+
+        await _repository.ExecuteInTransactionAsync(async ct =>
+        {
+            var customer = await _repository.Query<Customer>()
+                .SingleOrDefaultAsync(item => item.UserId == request.CustomerId, ct)
+                ?? throw new InvalidOperationException("The customer does not exist.");
+
+            customer.EmailAddress = emailAddress;
+            AddAudit(
+                request.CustomerId,
+                "CustomerEmailAddressUpdated",
+                "Customer",
+                customer.UserId,
+                "Customer email address updated",
                 null,
                 null);
             return true;
@@ -1276,6 +1305,25 @@ public sealed class AccountsAndWalletService : IAccountsAndWalletService
             throw new ArgumentException(
                 "The mobile number must be a valid international number in E.164 format.",
                 parameterName);
+        }
+
+        return normalized;
+    }
+
+    private static string? NormalizeEmailAddress(string? emailAddress)
+    {
+        if (string.IsNullOrWhiteSpace(emailAddress))
+        {
+            return null;
+        }
+
+        var normalized = emailAddress.Trim();
+        if (normalized.Length > 320 ||
+            !new EmailAddressAttribute().IsValid(normalized))
+        {
+            throw new ArgumentException(
+                "A valid email address of at most 320 characters is required.",
+                nameof(emailAddress));
         }
 
         return normalized;

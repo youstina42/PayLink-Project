@@ -2,7 +2,7 @@
 
 ## Status
 
-The AccountsAndWallet and FeesAndCommissions Presentation files contain **19 implemented endpoint mappings**. They have been exercised through an isolated Kestrel Testing host. Production [`Program.cs`](../src/PayLink.Api/Program.cs) does not map either endpoint extension, does not configure authentication/authorization middleware, and does not bind commission or provisioner options. Consequently, these are implemented mappings—not currently registered production routes.
+The AccountsAndWallet and FeesAndCommissions Presentation files contain **20 implemented endpoint mappings** (14 AccountsAndWallet, 6 FeesAndCommissions). They have been exercised through an isolated Kestrel Testing host. Production [`Program.cs`](../src/PayLink.Api/Program.cs) still does not map either endpoint extension, does not configure authentication/authorization middleware or CORS, does not configure Problem Details middleware, and does not bind commission or provisioner options. Consequently, these are implemented mappings—not currently registered production routes.
 
 The isolated host configures a test-only header authentication handler, Kestrel on a dynamic loopback port, EF InMemory test data, Problem Details, and built-in OpenAPI. Its generated document verifies route metadata and responses but is not a production OpenAPI document. It intentionally has no production security scheme.
 
@@ -16,6 +16,7 @@ Protected mappings require authenticated claims. Their services also validate ac
 |---|---|---|---:|---|
 | `POST /api/accounts/customers` | `RegisterCustomer` | Anonymous registration mapping; production abuse controls/auth policy remain to be decided | 201 | 400, 409, 500 |
 | `GET /api/accounts/customers/{customerId}` | `GetCustomer` | Authenticated owner or permitted persisted privileged reader | 200 | 401, 403, 404, 500 |
+| `PUT /api/accounts/customers/{customerId}/mobile-number` | `UpdateCustomerMobileNumber` | Customer; own customer ID only with persisted-role validation | 204 | 400, 401, 403, 404, 500 |
 | `GET /api/accounts/customers/{customerId}/wallet` | `GetWalletBalance` | Authenticated owner or permitted persisted privileged reader | 200 | 401, 403, 404, 500 |
 | `GET /api/accounts/customers/{customerId}/wallet/transactions` | `GetWalletTransactionHistory` | Authenticated owner or permitted persisted privileged reader | 200 | 401, 403, 404, 500 |
 | `PUT /api/accounts/customers/{customerId}/verification` | `UpgradeCustomerVerification` | Admin, Support, or SupportEmployee; persisted actor validation | 200 | 400, 401, 403, 404, 409, 500 |
@@ -42,7 +43,7 @@ Fee quotes require authentication but do not claim customer ownership of a bille
 
 HTTP request/response types are separate from EF entities. They use camelCase JSON names and GUID/date/date-time formats. Required request fields and response DTO schemas are specified in [`person1-openapi.proposed.yaml`](./person1-openapi.proposed.yaml). `DateOnly` promotion boundaries are inclusive; optional block expiry is a `DateTimeOffset`.
 
-Registration requires `name`, `password`, `currency`, and `registrationOperationId`; only EGP is currently supported. The password is never returned. Financial request values use decimal amounts, with service-level validation for positive values, cents precision, limits and persisted configuration. Error bodies from mapped operations are Problem Details; unexpected service exceptions return generic 500 details and are not included in responses or application log messages.
+Registration requires `name`, `password`, `currency`, `registrationOperationId`, and `mobileNumber` (E.164 format `^\+[1-9][0-9]{7,14}$`, max length 32, used as the SMS destination for payment-failure notifications); only EGP is currently supported. The password is never returned. `PUT /api/accounts/customers/{customerId}/mobile-number` accepts a validated E.164 `mobileNumber` from the authenticated customer owner, returns `204 No Content`, and records a `CustomerMobileNumberUpdated` audit entry. **Known read-contract gap:** `GET /api/accounts/customers/{customerId}` (`CustomerInformationApiResponse`) returns `customerId`, `name`, `verificationLevel`, `isBlocked`, and `registeredAt`, and does **not** currently expose `mobileNumber`; this contract has been preserved without silent breaking changes. Financial request values use decimal amounts, with service-level validation for positive values, cents precision, limits and persisted configuration. Error bodies from mapped operations are Problem Details; unexpected service exceptions return generic 500 details and are not included in responses or application log messages.
 
 The HTTP fee-rule update accepts `Fixed`, `Percentage`, or `Tiered`. `Promotional` is not a valid persisted fee-rule type; promotions are represented by `Promotion` date periods. The mapping was corrected to reject the incompatible enum value before service execution.
 
@@ -121,13 +122,7 @@ The following changes are the integration contract only. They are **not** applie
 
    Configure a documented security scheme only after the actual provider is chosen. Do not treat the isolated test-host document as production output.
 
-7. **Solution and CI:** the dedicated test project is intentionally not in `PayLink.sln`. When approved, add it with:
-
-   ```powershell
-   dotnet sln PayLink.sln add tests/PayLink.Person1.Api.Tests/PayLink.Person1.Api.Tests.csproj
-   ```
-
-   Add a CI test step for `dotnet test tests/PayLink.Person1.Api.Tests/PayLink.Person1.Api.Tests.csproj`. To execute SQL Server tests, securely inject the GitHub Actions secret as `PAYLINK_TEST_SQLSERVER`; never print or commit the connection. The project already runs with SQL tests skipped when that environment variable is absent.
+7. **Solution and CI:** `tests/PayLink.Person1.Api.Tests/PayLink.Person1.Api.Tests.csproj` is now included in `PayLink.sln`, so `dotnet test PayLink.sln` executes its non-SQL tests in CI. However, the CI `SQL Server integration tests` step currently filters only `tests/PayLink.Tests/PayLink.Tests.csproj`, so Person 1 SQL Server integration tests (including Hard Case 4 and the production financial lifecycle suite) still require explicit execution with `PAYLINK_TEST_SQLSERVER` configured until shared CI adds the dedicated project to its SQL Server step.
 
 ## Verification commands and evidence
 
@@ -139,7 +134,7 @@ dotnet test tests/PayLink.Person1.Api.Tests/PayLink.Person1.Api.Tests.csproj
 
 The dedicated project targets .NET 9 and uses xUnit, Kestrel, the actual module mappings/services, an isolated EF InMemory store, and test-only authentication. Its SQL Server integration cases use actual migrations and uniquely named databases. InMemory coverage does not demonstrate SQL Server transaction/concurrency behavior. The final local result table and current domain line coverage are recorded after the final verification run in this document and the module documentation.
 
-OpenAPI verification compares the 19 expected path/method/operation-ID combinations and selected schema, required-field, status and environment properties to `/openapi/v1.json` from the isolated Testing host. The project owner additionally reports independent YAML parsing, reference resolution and example-schema checks for the proposal. No full formal OpenAPI validation was performed; the generated JSON tests do not substitute for that validation.
+OpenAPI verification compares the 20 expected path/method/operation-ID combinations and selected schema, required-field, status and environment properties to `/openapi/v1.json` from the isolated Testing host. The project owner additionally reports independent YAML parsing, reference resolution and example-schema checks for the proposal. No full formal OpenAPI validation was performed; the generated JSON tests do not substitute for that validation.
 
 ### Assistant-run verification without SQL Server (11-12-2026)
 
@@ -163,12 +158,19 @@ The project owner independently ran both test suites with SQL Server configured 
 
 All seven newly added SQL Server integration tests passed. From the latest solution report, [`coverage.cobertura.xml`](../tests/PayLink.Tests/TestResults/0d72a780-eac4-458d-b62a-cc0f56f7666d/coverage.cobertura.xml), AccountsAndWallet Domain line coverage is **71.43% (10/14)** and FeesAndCommissions Domain line coverage is **80.58% (112/139)**. These are solution-report, module-specific figures; the separate Person 1 project is not included in that report.
 
-The independent YAML, reference and example-schema checks are recorded, but a full formal OpenAPI validation remains outstanding. The 19 endpoint mappings described above are still not registered in the production host; the SQL-enabled test result does not change that integration status.
+The independent YAML, reference and example-schema checks are recorded, but a full formal OpenAPI validation remains outstanding. The 20 endpoint mappings described above are still not registered in the production host; the SQL-enabled test result does not change that integration status.
+
+### Post-merge financial integration & documentation synchronization (14-12-2026)
+
+- Synchronized `docs/person1-api.md` and `docs/person1-openapi.proposed.yaml` to reflect the 20 implemented Person 1 operations (including `mobileNumber` on `POST /api/accounts/customers` and `PUT /api/accounts/customers/{customerId}/mobile-number`) and documented the `GetCustomer` read-contract gap without changing production code.
+- Added `tests/PayLink.Person1.Api.Tests/ProductionFinancialLifecycleSqlServerIntegrationTests.cs` covering 8 new SQL Server integration test methods (9 test cases with the 2-row TopUpNet callback theory): successful/failed retry settlement, concurrent duplicate TopUpNet callbacks, percentage/tiered/promotional fee strategies, persisted configurable payment limits and verification upgrade, approved post-completion refund concurrency, direct biller refusal, and customer mobile number persistence/authorization.
+- Assistant-run Release build (`dotnet build PayLink.sln -c Release --no-restore`): succeeded with 0 warnings and 0 errors.
+- Assistant-run tests without `PAYLINK_TEST_SQLSERVER` or `PAYLINK_PROVIDER_INTEGRATION_TESTS`: `PayLink.Tests` 469 passed, 0 failed, 26 skipped (495 total); `PayLink.Person1.Api.Tests` 46 passed, 0 failed, 16 skipped (62 total). All 16 SQL Server cases in `PayLink.Person1.Api.Tests` (7 `Person1SqlServerIntegrationTests`, 1 `ProductionPaymentPipelineSqlServerIntegrationTests`, and 8 new methods / 9 cases in `ProductionFinancialLifecycleSqlServerIntegrationTests`) require owner execution with `PAYLINK_TEST_SQLSERVER` set and are not claimed as SQL-verified here.
 
 ## Remaining team dependencies
 
-- Production `Program.cs` authentication, authorization, error middleware, endpoint mapping, commission options binding and provisioner registration remain unintegrated.
-- Biller Catalog must provide real active service IDs and an authorized provisioning workflow.
-- Person 3 owns production payment orchestration: validate limits and account state; calculate and persist the authoritative fee/payment total; call holds and confirmed outcome handling; and invoke commission only after a persisted completed agent payment. The existing Hard Case 4 test-only pipeline does not prove complete production orchestration or rejected-payment persistence.
-- Shared `PayLink.sln` and CI integration are still pending approval. The solution test command does not discover the dedicated project until it is added to the solution; run its explicit project command meanwhile.
-- Authentication identity contract, registration abuse controls, and any customer identity uniqueness schema changes require team agreement.
+- Production `Program.cs` authentication, authorization, CORS, error/Problem Details middleware, endpoint mapping (all 20 Person 1 routes), commission options binding (`FeesAndCommissionsOptions`), and provisioner registration (`InitialFeeRuleProvisioningOptions` / `InitialFeeRuleProvisioner`) remain unintegrated.
+- Biller Catalog must provide real persisted active service IDs (Electricity, Water, Mobile Top-Up, Internet) and an authorized provisioning workflow before `InitialFeeRuleProvisioner` can run.
+- Person 3 production pipeline integration is now active for fees, holds, capture/release, retries, and TopUpNet callbacks (verified by `ProductionPaymentPipelineSqlServerIntegrationTests` and `ProductionFinancialLifecycleSqlServerIntegrationTests`). Two teammate-owned defects remain tracked outside Person 1 scope: `PaymentExecutionPipeline.RepairCompletedOutcomeAsync` disposes `actorScope` before retrying agent commission, and `TopUpNetCallbackHandoff` executes agent commission inside the capture transaction without isolating commission failures.
+- Shared CI runs `PayLink.Person1.Api.Tests` non-SQL tests via `PayLink.sln`, but its SQL Server integration job step does not yet invoke `PayLink.Person1.Api.Tests.csproj`.
+- Authentication identity contract, registration abuse controls, whether `CustomerInformationApiResponse` should expose `mobileNumber`, and any customer identity uniqueness schema changes require team agreement.

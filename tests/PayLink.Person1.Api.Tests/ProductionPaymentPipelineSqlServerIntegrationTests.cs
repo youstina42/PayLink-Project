@@ -15,6 +15,8 @@ using PayLink.Api.Modules.FeesAndCommissions.Application.Interfaces;
 using PayLink.Api.Modules.FeesAndCommissions.Application.Services;
 using PayLink.Api.Modules.FeesAndCommissions.Domain;
 using PayLink.Api.Modules.FeesAndCommissions.Infrastructure.Persistence;
+using PayLink.Api.Modules.Notifications.Application.Interfaces;
+using PayLink.Api.Modules.Notifications.Application.Services;
 using PayLink.Api.Modules.Payments.Application.Configuration;
 using PayLink.Api.Modules.Payments.Application.DTOs;
 using PayLink.Api.Modules.Payments.Application.Interfaces;
@@ -385,6 +387,7 @@ public sealed class ProductionPaymentPipelineSqlServerIntegrationTests
         DiagnosticRecorder diagnostics)
     {
         var services = new ServiceCollection();
+        services.AddLogging();
 
         services.AddScoped<ScopedRequestLabel>();
         services.AddScoped(provider =>
@@ -419,6 +422,7 @@ public sealed class ProductionPaymentPipelineSqlServerIntegrationTests
         services.AddScoped<IFeeCalculationStrategy, PercentageFeeStrategy>();
         services.AddScoped<IFeeCalculationStrategy, TieredFeeStrategy>();
         services.AddScoped<IFeeCalculationStrategy, PromotionalFeeStrategy>();
+        services.AddScoped<INotificationService, NotificationService>();
 
         // Fraud Check Chain (Person 3)
         services.AddScoped<IFraudCheck, BlockedAccountFraudCheck>();

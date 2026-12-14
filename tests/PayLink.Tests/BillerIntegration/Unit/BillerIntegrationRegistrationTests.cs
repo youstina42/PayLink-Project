@@ -15,12 +15,12 @@ public sealed class BillerIntegrationRegistrationTests
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
             ["DOTNET_ENVIRONMENT"] = "Development",
+            ["BillerIntegration:TopUpNet:CallbackSecret"] = "test-production-callback-secret",
             ["BillerIntegration:ElectroCo:BaseUrl"] = "http://electroco-mock:5101",
             ["BillerIntegration:ElectroCo:SigningSecret"] = "registration-test-electroco-signing-secret-32bytes",
             ["BillerIntegration:AquaCo:BaseUrl"] = "http://aquaco-mock:5102",
             ["BillerIntegration:TopUpNet:BaseUrl"] = "http://topupnet-mock:5103",
-            ["BillerIntegration:TopUpNet:CallbackUrl"] = "http://paylink-api:8080/api/biller-callbacks/topupnet",
-            ["BillerIntegration:TopUpNet:CallbackSecret"] = "test-secret"
+            ["BillerIntegration:TopUpNet:CallbackUrl"] = "http://paylink-api:8080/api/biller-callbacks/topupnet"
         }).Build();
         var services = new ServiceCollection();
         services.AddSingleton<IConfiguration>(configuration);

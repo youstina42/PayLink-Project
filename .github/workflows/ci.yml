@@ -35,12 +35,14 @@ jobs:
         env:
           PAYLINK_CI_SQL_PASSWORD: ${{ env.PAYLINK_CI_SQL_PASSWORD }}
           PAYLINK_CI_CALLBACK_SECRET: ${{ env.PAYLINK_CI_CALLBACK_SECRET }}
+          ELECTROCO_SIGNING_SECRET: ${{ secrets.ELECTROCO_SIGNING_SECRET }}
         run: |
           printf '%s\n' \
             "MSSQL_SA_PASSWORD=$PAYLINK_CI_SQL_PASSWORD" \
             "ASPNETCORE_ENVIRONMENT=Development" \
             "TOPUPNET_CALLBACK_SECRET=$PAYLINK_CI_CALLBACK_SECRET" \
             "TOPUPNET_MOCK_CALLBACK_URL=http://host.docker.internal:8080/api/biller-callbacks/topupnet" \
+            "ELECTROCO_SIGNING_SECRET=$ELECTROCO_SIGNING_SECRET" \
             > "$RUNNER_TEMP/paylink-compose.env"
 
       - name: Start Docker mocks and API
@@ -69,6 +71,7 @@ jobs:
           PAYLINK_AQUACO_URL: "http://localhost:5102"
           PAYLINK_TOPUPNET_URL: "http://localhost:5103"
           PAYLINK_TOPUPNET_CALLBACK_URL: "http://host.docker.internal:8080/api/biller-callbacks/topupnet"
+          PAYLINK_ELECTROCO_SIGNING_SECRET: ${{ secrets.ELECTROCO_SIGNING_SECRET }}
         run: dotnet test tests/PayLink.Tests/PayLink.Tests.csproj -c Release --no-build --filter "FullyQualifiedName~DockerProviderIntegrationTests"
 
       - name: SQL Server integration tests

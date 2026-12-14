@@ -11,13 +11,26 @@
 - Live biller requests have a 10-second timeout. An unknown result keeps the wallet hold active and is retried after 1 minute, then after 5 minutes and 15 minutes from the preceding retry. After the third retry, the payment stays Unknown and is marked for reconciliation.
 - Retry attempts are persisted in `RETRY_ATTEMPTS` and dispatched by the payment retry worker. The original payment reference is reused for every request so provider-side idempotency can prevent duplicate biller operations.
 
-## ElectroCo REST/JSON v1
+## ElectroCo REST/JSON v2
 
-- `POST /api/v1/inquiries` with `meterNumber`, GUID `serviceId`, and `currency`.
-- `POST /api/v1/payments` with `clientReference`, optional `providerReference`, `meterNumber`, GUID `serviceId`, decimal-string `amount`, and `currency`.
-- Inquiry success requires status `succeeded`, a reference, exact `EGP`, and a valid non-negative decimal string.
-- Payment failures are confirmed only for `METER_NOT_FOUND`, `BILL_ALREADY_SETTLED`, `INVALID_AMOUNT`, and `SERVICE_UNAVAILABLE` on a successful HTTP response. HTTP 5xx and other ambiguous responses map to `Unknown`.
+- `POST /api/v2/inquiries` sends `meterId`, the existing PayLink service GUID as `serviceIdentifier`, and `currencyCode` (`EGP`).
+- Inquiry success uses `inquiryStatus=SUCCESS`, `providerReference`, integer `amountDueInPiasters`, and `currencyCode`. Amounts are converted to internal EGP by dividing integer piasters by 100.
+- `POST /api/v2/payments` sends `clientReference`, optional `providerReference`, `meterId`, `serviceIdentifier`, integer `amountInPiasters`, and `currencyCode`.
+- Internal EGP amounts are multiplied by 100. Values not exactly representable as whole piasters are rejected without rounding.
+- Payment success uses `paymentStatus=SUCCEEDED` and may return `providerTransactionId`. Recognized `FAILED` errors map to confirmed failure only for `METER_NOT_FOUND`, `BILL_ALREADY_SETTLED`, `INVALID_AMOUNT`, or `SERVICE_UNAVAILABLE`. `UNKNOWN`, `PROCESSING_UNCERTAIN`, unrecognized codes, malformed responses, and non-success HTTP payment responses remain `Unknown`.
+- Every request includes lowercase hexadecimal HMAC-SHA256 `X-Signature` over the exact UTF-8 JSON body bytes transmitted. The body is serialized once. The mock independently checks the signature in constant time before processing either route.
 - Payment requests use a linked 10-second timeout; caller cancellation propagates.
+
+### ElectroCo configuration
+
+| Key | Purpose | Development example |
+|---|---|---|
+| `BillerIntegration:ElectroCo:BaseUrl` | API base URL | `http://electroco-mock:5101` in Compose |
+| `BillerIntegration:ElectroCo:SigningSecret` | HMAC secret; supply securely outside source control in production | `local-electroco-v2-development-secret` from `.env.example` |
+
+The ElectroCo signing secret must contain at least 32 UTF-8 bytes (256 bits of key material); use a cryptographically random value, since length alone does not guarantee entropy. API registration rejects missing, blank, and shorter values without echoing the secret. Production also rejects the documented development secret. The development secret is only for the local mock. Compose passes the same `ELECTROCO_SIGNING_SECRET` value to API and mock. Configure a unique protected secret in deployed environments.
+
+ElectroCo v2 replaced v1; the adapter key remains `electroco`. The mock exposes only v2 routes.
 
 ## AquaCo SOAP 1.1 mock contract
 
@@ -46,6 +59,7 @@ Configuration keys (environment variables use double underscores):
 | Key | Local example | Docker example |
 |---|---|---|
 | `BillerIntegration:ElectroCo:BaseUrl` | `http://localhost:5101` | `http://electroco-mock:5101` |
+| `BillerIntegration:ElectroCo:SigningSecret` | Development-only `local-electroco-v2-development-secret` | Required `ELECTROCO_SIGNING_SECRET` environment variable |
 | `BillerIntegration:AquaCo:BaseUrl` | `http://localhost:5102` | `http://aquaco-mock:5102` |
 | `BillerIntegration:TopUpNet:BaseUrl` | `http://localhost:5103` | `http://topupnet-mock:5103` |
 | `BillerIntegration:TopUpNet:CallbackUrl` | `http://host.docker.internal:8080/api/biller-callbacks/topupnet` when the mock runs in Docker | `http://paylink-api:8080/api/biller-callbacks/topupnet` |
@@ -56,7 +70,7 @@ The `docker-compose.development.env` file is a local-only configuration file and
 ### Running the mock setup
 
 - **API on Windows, mocks in Docker Compose:** run the API with the `Development` environment. Its provider URLs use `localhost` and the published mock ports. Set `TOPUPNET_MOCK_CALLBACK_URL=http://host.docker.internal:8080/api/biller-callbacks/topupnet` before starting Compose. TopUpNet's callback URL is `http://host.docker.internal:8080/api/biller-callbacks/topupnet`, which lets the mock container reach the host API. Set `BillerIntegration__TopUpNet__CallbackUrl` to the same value if using another API environment configuration.
-- **API and mocks in Docker Compose for local development:** set `MSSQL_SA_PASSWORD` in the shell, then run `docker compose --env-file docker-compose.development.env -f docker-compose.yml up --build`. This explicitly selects Development, supplies the local mock secret, and uses `http://paylink-api:8080/api/biller-callbacks/topupnet` for callbacks.
+- **API and mocks in Docker Compose for local development:** set `MSSQL_SA_PASSWORD` and `ELECTROCO_SIGNING_SECRET=local-electroco-v2-development-secret` in the shell, then run `docker compose --env-file docker-compose.development.env -f docker-compose.yml up --build`. The ElectroCo value is development-only and must match the documented local mock secret. This explicitly selects Development, supplies the TopUpNet mock secret, and uses `http://paylink-api:8080/api/biller-callbacks/topupnet` for callbacks. `.env.example` also shows the required ElectroCo variable.
 - **Production Compose deployment:** provide `ASPNETCORE_ENVIRONMENT=Production`, a non-empty `TOPUPNET_CALLBACK_SECRET`, and `MSSQL_SA_PASSWORD` through the deployment's protected environment configuration, then run `docker compose -f docker-compose.yml up -d --build`. Do not pass `docker-compose.development.env`; Compose fails if the environment or callback secret is missing, and API startup rejects the known local secret.
 
 ## Mock services
@@ -65,7 +79,7 @@ Compose adds `electroco-mock` on port 5101, `aquaco-mock` on 5102, and `topupnet
 
 Set these environment variables before starting Compose to select deterministic scenarios:
 
-- `ELECTROCO_MOCK_SCENARIO`: `success`, `reject`, `malformed`, `unexpected`, `timeout`, `connection-failure`, or `ambiguous`.
+- `ELECTROCO_MOCK_SCENARIO`: `success`, `reject`, `unknown`, `ambiguous`, `malformed`, `unexpected`, `timeout`, or `connection-failure`.
 - `AQUACO_MOCK_SCENARIO`: `success`, `account-rejected`, `bill-rejected`, `amount-rejected`, `system-error`, `malformed`, `fault`, `unexpected`, `timeout`, or `connection-failure`.
 - `TOPUPNET_MOCK_SCENARIO`: `success`, `reject`, `malformed`, `unexpected`, `timeout`, or `connection-failure`.
 - `TOPUPNET_CALLBACK_STATUS`: `success` or `failed`; `TOPUPNET_CALLBACK_REPEAT_COUNT` controls duplicate delivery; `TOPUPNET_CALLBACK_DELAY_MS` controls callback delay.
@@ -76,4 +90,6 @@ TopUpNet also exposes `POST /mock/callbacks/{clientReference}` to resend the sav
 ## Remaining contract decisions
 
 1. Approve TopUpNet's confirmed rejection HTTP status, JSON fields, and error-code mapping.
-2. ElectroCo v2 remains unimplemented. Requirements mention piasters and signed requests but do not define v2 field names, endpoint/version selection, conversion/rounding rules, signing algorithm, canonical signed bytes, or key configuration.
+## Change log
+
+- ElectroCo migrated from v1 EGP decimal strings and unsigned requests to v2 integer piasters and HMAC-SHA256 signed request bodies. The internal biller DTOs and adapter key remain unchanged.

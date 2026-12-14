@@ -1,6 +1,7 @@
 using System.Data;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
+using Microsoft.Extensions.Logging;
 using PayLink.Api.Data;
 using PayLink.Api.Modules.AccountsAndWallet.Application.DTOs;
 using PayLink.Api.Modules.AccountsAndWallet.Application.Interfaces;
@@ -20,7 +21,8 @@ public sealed class TopUpNetCallbackHandoff(
     IPaymentSystemActorProvider systemActorProvider,
     IPaymentActorScopeFactory actorScopes,
     IFeesAndCommissionsService feesService,
-    TimeProvider timeProvider) : ITopUpNetCallbackHandoff
+    TimeProvider timeProvider,
+    ILogger<TopUpNetCallbackHandoff> logger) : ITopUpNetCallbackHandoff
 {
     public async Task HandoffAsync(
         NormalizedBillerCallback callback,
@@ -52,6 +54,7 @@ public sealed class TopUpNetCallbackHandoff(
                 item => item.ProviderEventId == callback.EventId,
                 cancellationToken))
         {
+            logger.LogInformation("Ignored duplicate TopUpNet callback event.");
             if (transaction is not null)
             {
                 await transaction.CommitAsync(cancellationToken);

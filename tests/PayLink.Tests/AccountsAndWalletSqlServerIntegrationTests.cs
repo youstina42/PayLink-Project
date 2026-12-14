@@ -16,7 +16,12 @@ public sealed class AccountsAndWalletSqlServerIntegrationTests
         var service = CreateService(database.Context);
 
         var registration = await service.RegisterCustomerAsync(
-            new RegisterCustomerRequest("SQL test customer", "test-password", "EGP", Guid.NewGuid()));
+            new RegisterCustomerRequest(
+                "SQL test customer",
+                "test-password",
+                "EGP",
+                Guid.NewGuid(),
+                "+201000000001"));
 
         var customer = await database.Context.Customers
             .SingleAsync(item => item.UserId == registration.CustomerId);

@@ -269,6 +269,8 @@ namespace PayLink.Api.Migrations
                         .IsUnique();
 
                     b.ToTable("BILLERS", (string)null);
+
+                    b.HasAnnotation("SqlServer:UseSqlOutputClause", false);
                 });
 
             modelBuilder.Entity("PayLink.Api.Data.BillerService", b =>
@@ -345,6 +347,10 @@ namespace PayLink.Api.Migrations
                 {
                     b.Property<Guid>("UserId")
                         .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("MobileNumber")
+                        .HasMaxLength(32)
+                        .HasColumnType("nvarchar(32)");
 
                     b.Property<DateTime>("RegisteredAt")
                         .HasColumnType("datetime2");

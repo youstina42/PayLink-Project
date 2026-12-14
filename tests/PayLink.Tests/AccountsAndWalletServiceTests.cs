@@ -33,8 +33,9 @@ public sealed class AccountsAndWalletServiceTests : IDisposable
         Assert.NotEqual(Guid.Empty, result.AccountId);
         Assert.NotEqual(Guid.Empty, result.WalletId);
         Assert.Equal(VerificationLevel.Basic, result.VerificationLevel);
-        Assert.True(await _dbContext.Customers.AnyAsync(item =>
-            item.UserId == result.CustomerId && item.VerificationLevel == "Basic"));
+        var customer = await _dbContext.Customers.SingleAsync(item => item.UserId == result.CustomerId);
+        Assert.Equal("Basic", customer.VerificationLevel);
+        Assert.Equal("+201000000001", customer.MobileNumber);
         Assert.True(await _dbContext.Accounts.AnyAsync(item =>
             item.Id == result.AccountId && item.CustomerId == result.CustomerId));
         Assert.True(await _dbContext.Wallets.AnyAsync(item =>
@@ -45,7 +46,34 @@ public sealed class AccountsAndWalletServiceTests : IDisposable
     public async Task Registration_rejects_invalid_details()
     {
         await Assert.ThrowsAsync<ArgumentException>(() =>
-            _service.RegisterCustomerAsync(new RegisterCustomerRequest("", "", "EGP", Guid.NewGuid())));
+            _service.RegisterCustomerAsync(
+                new RegisterCustomerRequest("", "", "EGP", Guid.NewGuid(), "+201000000001")));
+    }
+
+    [Fact]
+    public async Task Registration_requires_a_mobile_number()
+    {
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            _service.RegisterCustomerAsync(
+                new RegisterCustomerRequest(
+                    "Customer",
+                    "test-password",
+                    "EGP",
+                    Guid.NewGuid(),
+                    null!)));
+    }
+
+    [Fact]
+    public async Task Registration_rejects_a_mobile_number_outside_e164_format()
+    {
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            _service.RegisterCustomerAsync(
+                new RegisterCustomerRequest(
+                    "Customer",
+                    "test-password",
+                    "EGP",
+                    Guid.NewGuid(),
+                    "123-4567")));
     }
 
     [Fact]
@@ -53,7 +81,12 @@ public sealed class AccountsAndWalletServiceTests : IDisposable
     {
         await Assert.ThrowsAsync<ArgumentException>(() =>
             _service.RegisterCustomerAsync(
-                new RegisterCustomerRequest("Customer", "test-password", "USD", Guid.NewGuid())));
+                new RegisterCustomerRequest(
+                    "Customer",
+                    "test-password",
+                    "USD",
+                    Guid.NewGuid(),
+                    "+201000000001")));
     }
 
     [Fact]
@@ -62,6 +95,51 @@ public sealed class AccountsAndWalletServiceTests : IDisposable
         var request = RegistrationRequest();
         await _service.RegisterCustomerAsync(request);
         await Assert.ThrowsAsync<InvalidOperationException>(() => _service.RegisterCustomerAsync(request));
+    }
+
+    [Fact]
+    public async Task Customer_can_update_their_mobile_number()
+    {
+        var customer = await CreateCustomerAsync();
+
+        await _service.UpdateCustomerMobileNumberAsync(
+            new UpdateCustomerMobileNumberRequest(customer.UserId, "+201234567890"));
+
+        var persisted = await _dbContext.Customers.SingleAsync(item => item.UserId == customer.UserId);
+        Assert.Equal("+201234567890", persisted.MobileNumber);
+        Assert.Contains(
+            await _dbContext.AuditLogEntries.ToListAsync(),
+            entry => entry.EntityId == customer.UserId &&
+                     entry.Action == "CustomerMobileNumberUpdated" &&
+                     entry.OldValue is null &&
+                     entry.NewValue is null);
+    }
+
+    [Fact]
+    public async Task Customer_mobile_number_update_rejects_a_non_e164_value()
+    {
+        var customer = await CreateCustomerAsync();
+
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            _service.UpdateCustomerMobileNumberAsync(
+                new UpdateCustomerMobileNumberRequest(customer.UserId, "123-4567")));
+
+        var persisted = await _dbContext.Customers.SingleAsync(item => item.UserId == customer.UserId);
+        Assert.Null(persisted.MobileNumber);
+    }
+
+    [Fact]
+    public async Task Customer_cannot_update_another_customers_mobile_number()
+    {
+        var customer = await CreateCustomerAsync();
+        var otherCustomer = await AccountsAndWalletTestData.CreateCustomerAsync(_dbContext);
+
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+            _service.UpdateCustomerMobileNumberAsync(
+                new UpdateCustomerMobileNumberRequest(otherCustomer.UserId, "+201234567890")));
+
+        var persisted = await _dbContext.Customers.SingleAsync(item => item.UserId == otherCustomer.UserId);
+        Assert.Null(persisted.MobileNumber);
     }
 
     [Fact]
@@ -762,7 +840,7 @@ public sealed class AccountsAndWalletServiceTests : IDisposable
         new(new EfAccountsAndWalletRepository(dbContext), actorContext);
 
     private static RegisterCustomerRequest RegistrationRequest() =>
-        new("Customer", "test-password", "EGP", Guid.NewGuid());
+        new("Customer", "test-password", "EGP", Guid.NewGuid(), "+201000000001");
 
     private CreditWalletRequest CreditRequest(Guid customerId, decimal amount) =>
         new(customerId, _actorContext.UserId!.Value, amount, "EGP", "Test credit", Guid.NewGuid());

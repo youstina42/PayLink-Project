@@ -10,7 +10,12 @@ public sealed record RegisterCustomerRequest(
     string Name,
     string Password,
     string Currency,
-    Guid RegistrationOperationId);
+    Guid RegistrationOperationId,
+    string MobileNumber);
+
+public sealed record UpdateCustomerMobileNumberRequest(
+    Guid CustomerId,
+    string MobileNumber);
 
 public sealed record CustomerRegistrationDto(
     Guid CustomerId,

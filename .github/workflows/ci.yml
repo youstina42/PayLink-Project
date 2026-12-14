@@ -71,6 +71,7 @@ jobs:
           PAYLINK_AQUACO_URL: "http://localhost:5102"
           PAYLINK_TOPUPNET_URL: "http://localhost:5103"
           PAYLINK_TOPUPNET_CALLBACK_URL: "http://host.docker.internal:8080/api/biller-callbacks/topupnet"
+          PAYLINK_ELECTROCO_SIGNING_SECRET: ${{ secrets.ELECTROCO_SIGNING_SECRET }}
         run: dotnet test tests/PayLink.Tests/PayLink.Tests.csproj -c Release --no-build --filter "FullyQualifiedName~DockerProviderIntegrationTests"
 
       - name: SQL Server integration tests

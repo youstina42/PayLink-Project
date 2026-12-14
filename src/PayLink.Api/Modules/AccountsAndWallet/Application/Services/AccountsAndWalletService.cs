@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using PayLink.Api.Data;
@@ -14,6 +15,9 @@ public sealed class AccountsAndWalletService : IAccountsAndWalletService
     private const string AgentRole = "Agent";
     private const string SupportedCurrency = "EGP";
     private static readonly string[] PrivilegedRoles = ["Admin", "Support", "SupportEmployee"];
+    private static readonly Regex MobileNumberPattern = new(
+        @"^\+[1-9][0-9]{7,14}$",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
     private readonly IAccountsAndWalletRepository _repository;
     private readonly IAccountsAndWalletActorContext _actorContext;
     private readonly PasswordHasher<User> _passwordHasher = new();
@@ -37,6 +41,8 @@ public sealed class AccountsAndWalletService : IAccountsAndWalletService
         }
 
         var currency = NormalizeCurrency(request.Currency);
+        var mobileNumber = NormalizeMobileNumber(request.MobileNumber, nameof(request.MobileNumber));
+
         if (request.RegistrationOperationId == Guid.Empty)
         {
             throw new ArgumentException("A registration operation identifier is required.", nameof(request));
@@ -66,6 +72,7 @@ public sealed class AccountsAndWalletService : IAccountsAndWalletService
                 {
                     UserId = user.Id,
                     VerificationLevel = VerificationLevel.Basic.ToString(),
+                    MobileNumber = mobileNumber,
                     RegisteredAt = now,
                     RegistrationOperationId = request.RegistrationOperationId
                 };
@@ -104,6 +111,32 @@ public sealed class AccountsAndWalletService : IAccountsAndWalletService
             throw new InvalidOperationException(
                 "The registration operation identifier has already been used.", exception);
         }
+    }
+
+    public async Task UpdateCustomerMobileNumberAsync(
+        UpdateCustomerMobileNumberRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        var mobileNumber = NormalizeMobileNumber(request.MobileNumber, nameof(request.MobileNumber));
+        await EnsureActorAsync(request.CustomerId, cancellationToken, CustomerRole);
+
+        await _repository.ExecuteInTransactionAsync(async ct =>
+        {
+            var customer = await _repository.Query<Customer>()
+                .SingleOrDefaultAsync(item => item.UserId == request.CustomerId, ct)
+                ?? throw new InvalidOperationException("The customer does not exist.");
+
+            customer.MobileNumber = mobileNumber;
+            AddAudit(
+                request.CustomerId,
+                "CustomerMobileNumberUpdated",
+                "Customer",
+                customer.UserId,
+                "Customer mobile number updated",
+                null,
+                null);
+            return true;
+        }, cancellationToken);
     }
 
     public async Task<CustomerInformationDto?> GetCustomerAsync(
@@ -1228,6 +1261,24 @@ public sealed class AccountsAndWalletService : IAccountsAndWalletService
         }
 
         return value.Trim();
+    }
+
+    private static string NormalizeMobileNumber(string? mobileNumber, string parameterName)
+    {
+        if (string.IsNullOrWhiteSpace(mobileNumber))
+        {
+            throw new ArgumentException("A mobile number is required.", parameterName);
+        }
+
+        var normalized = mobileNumber.Trim();
+        if (!MobileNumberPattern.IsMatch(normalized))
+        {
+            throw new ArgumentException(
+                "The mobile number must be a valid international number in E.164 format.",
+                parameterName);
+        }
+
+        return normalized;
     }
 
     private static string NormalizeCurrency(string currency)

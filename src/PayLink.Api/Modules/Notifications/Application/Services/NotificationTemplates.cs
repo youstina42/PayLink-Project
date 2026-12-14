@@ -13,6 +13,10 @@ public static class NotificationTemplates
             "Hello {CustomerName}, your payment {PaymentReference} " +
             "of {Amount} {Currency} has failed.",
 
+        ["PaymentFailedWithReason"] =
+            "Hello {CustomerName}, your payment {PaymentReference} " +
+            "of {Amount} {Currency} has failed. Reason: {Reason}.",
+
         ["PaymentPending"] =
             "Hello {CustomerName}, your payment {PaymentReference} is pending."
     };

@@ -9,7 +9,7 @@ namespace PayLink.Person1.Api.Tests;
 public sealed class OpenApiHttpTests
 {
     [Fact]
-    public async Task Generated_openapi_contains_all_nineteen_mapped_operations_and_their_contracts()
+    public async Task Generated_openapi_contains_all_twenty_mapped_operations_and_their_contracts()
     {
         await using var host = await Person1ApiTestHost.StartAsync();
         using var response = await host.Client.GetAsync("/openapi/v1.json");
@@ -20,6 +20,7 @@ public sealed class OpenApiHttpTests
         {
             ("/api/accounts/customers", "post", "RegisterCustomer"),
             ("/api/accounts/customers/{customerId}", "get", "GetCustomer"),
+            ("/api/accounts/customers/{customerId}/mobile-number", "put", "UpdateCustomerMobileNumber"),
             ("/api/accounts/customers/{customerId}/wallet", "get", "GetWalletBalance"),
             ("/api/accounts/customers/{customerId}/wallet/transactions", "get", "GetWalletTransactionHistory"),
             ("/api/accounts/customers/{customerId}/verification", "put", "UpgradeCustomerVerification"),
@@ -49,7 +50,7 @@ public sealed class OpenApiHttpTests
         var generatedOperationCount = paths.EnumerateObject()
             .SelectMany(path => path.Value.EnumerateObject())
             .Count(property => property.Name is "get" or "post" or "put" or "delete" or "patch");
-        Assert.Equal(19, generatedOperationCount);
+        Assert.Equal(20, generatedOperationCount);
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
 
         var registration = paths.GetProperty("/api/accounts/customers").GetProperty("post");
@@ -86,6 +87,11 @@ public sealed class OpenApiHttpTests
                 .Select(value => value.GetString()),
             value => value == "name");
         Assert.Contains(
+            schemas.GetProperty("RegisterCustomerApiRequest").GetProperty("required")
+                .EnumerateArray()
+                .Select(value => value.GetString()),
+            value => value == "mobileNumber");
+        Assert.Contains(
             schemas.GetProperty("CreatePromotionApiRequest").GetProperty("required")
                 .EnumerateArray()
                 .Select(value => value.GetString()),
@@ -102,6 +108,9 @@ public sealed class OpenApiHttpTests
         var root = document.RootElement;
         var paths = root.GetProperty("paths");
         var registration = paths.GetProperty("/api/accounts/customers").GetProperty("post");
+        var updateMobileNumber = paths
+            .GetProperty("/api/accounts/customers/{customerId}/mobile-number")
+            .GetProperty("put");
         var refundRequest = paths.GetProperty(
                 "/api/accounts/customers/{customerId}/refund-requests")
             .GetProperty("post");
@@ -113,6 +122,9 @@ public sealed class OpenApiHttpTests
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         Assert.Equal("RegisterCustomer", registration.GetProperty("operationId").GetString());
+        Assert.Equal("UpdateCustomerMobileNumber", updateMobileNumber.GetProperty("operationId").GetString());
+        Assert.True(updateMobileNumber.GetProperty("responses").TryGetProperty("204", out _));
+        Assert.True(updateMobileNumber.GetProperty("responses").TryGetProperty("403", out _));
         Assert.True(registration.GetProperty("responses").TryGetProperty("201", out _));
         var registrationBadRequest = registration.GetProperty("responses").GetProperty("400");
         Assert.True(registrationBadRequest.GetProperty("content")
@@ -154,6 +166,9 @@ public sealed class OpenApiHttpTests
         Assert.True(components.TryGetProperty("PromotionApiResponse", out _));
         Assert.False(paths.TryGetProperty("/api/fees/commissions", out _));
         Assert.True(host.AllowsAnonymous("/api/accounts/customers", "POST"));
+        Assert.True(host.HasAuthorizationMetadata(
+            "/api/accounts/customers/{customerId:guid}/mobile-number",
+            "PUT"));
         Assert.True(host.HasAuthorizationMetadata("/api/fees/quotes", "POST"));
         Assert.True(host.HasAuthorizationMetadata(
             "/api/admin/fees/rules/{feeRuleId:guid}",

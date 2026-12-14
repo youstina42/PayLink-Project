@@ -1,12 +1,21 @@
+using System.Collections.Concurrent;
+using System.Globalization;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using PayLink.Api.Data;
 using PayLink.Api.Modules.AccountsAndWallet.Application.DTOs;
 using PayLink.Api.Modules.AccountsAndWallet.Application.Interfaces;
 using PayLink.Api.Modules.AccountsAndWallet.Application.Services;
 using PayLink.Api.Modules.AccountsAndWallet.Infrastructure.Persistence;
+using PayLink.Api.Modules.BillerIntegration.Application.DTOs;
+using PayLink.Api.Modules.BillerIntegration.Infrastructure.Callbacks;
+using PayLink.Api.Modules.BillerIntegration.Infrastructure.Adapters;
+using IntegrationBillerAdapter = PayLink.Api.Modules.BillerIntegration.Application.Interfaces.IBillerAdapter;
 using PayLink.Api.Modules.FeesAndCommissions.Application.Configuration;
 using PayLink.Api.Modules.FeesAndCommissions.Application.Services;
 using PayLink.Api.Modules.FeesAndCommissions.Domain;
@@ -17,6 +26,9 @@ using PayLink.Api.Modules.Payments.Application.Interfaces;
 using PayLink.Api.Modules.Payments.Application.Services;
 using PayLink.Api.Modules.Payments.Infrastructure.Billers;
 using PayLink.Api.Modules.Payments.Infrastructure.Security;
+using PayLink.Api.Modules.Notifications.Application.Interfaces;
+using PayLink.Api.Modules.Notifications.Application.Services;
+using PayLink.Api.Modules.Notifications.Domain;
 
 namespace PayLink.Tests;
 
@@ -36,6 +48,7 @@ public sealed class PaymentExecutionPipelineTests : IDisposable
     private readonly CustomerFixture _customer;
     private readonly TestAccountsAndWalletActorContext _actorContext = new();
     private readonly PaymentActorContext _paymentActorContext;
+    private readonly ServiceProvider _scopeProvider;
 
     public PaymentExecutionPipelineTests()
     {
@@ -44,6 +57,9 @@ public sealed class PaymentExecutionPipelineTests : IDisposable
             .ConfigureWarnings(warnings =>
                 warnings.Ignore(InMemoryEventId.TransactionIgnoredWarning))
             .Options;
+        _scopeProvider = new ServiceCollection()
+            .AddScoped<PayLinkDbContext>(_ => new PayLinkDbContext(_options))
+            .BuildServiceProvider();
 
         using var db = NewContext();
         _customer = AccountsAndWalletTestData
@@ -63,6 +79,7 @@ public sealed class PaymentExecutionPipelineTests : IDisposable
 
     public void Dispose()
     {
+        _scopeProvider.Dispose();
         using var db = NewContext();
         db.Database.EnsureDeleted();
     }
@@ -253,7 +270,76 @@ public sealed class PaymentExecutionPipelineTests : IDisposable
     }
 
     [Fact]
-    public async Task Unknown_biller_outcome_keeps_the_hold_and_awaits_reconciliation()
+    public async Task AquaCo_error_code_failure_is_released_and_records_the_failure_reason()
+    {
+        await SetBillerAdapterKeyAsync("aquaco");
+        await using (var setup = NewContext())
+        {
+            var customer = await setup.Customers.SingleAsync(item => item.UserId == _customer.UserId);
+            customer.MobileNumber = "+201000000001";
+            await setup.SaveChangesAsync();
+        }
+
+        var providerAdapter = new FixedProviderResultAdapter(
+            "aquaco",
+            new BillerPaymentResultDto(
+                BillerPaymentOutcome.Failed,
+                null,
+                "AMT-409",
+                "AquaCo rejected the payment because the account amount is invalid."));
+        var adapter = new PaymentBillerAdapter(new BillerAdapterFactory([providerAdapter]));
+
+        await using var db = NewContext();
+        var outcome = await ProcessAsync(db, adapter, 100m, "aquaco-rejection-key");
+
+        Assert.Equal("Refunded", outcome.Payment.State);
+        Assert.Contains(
+            "AquaCo rejected the payment because the account amount is invalid.",
+            await LoadRejectionReasonAsync(outcome.Payment.PaymentId),
+            StringComparison.Ordinal);
+
+        await using var verify = NewContext();
+        var failedEvent = await verify.PaymentHistoryEvents
+            .AsNoTracking()
+            .SingleAsync(item => item.PaymentId == outcome.Payment.PaymentId &&
+                                 item.FromState == "SentToBiller" &&
+                                 item.ToState == "Failed");
+        Assert.Equal("AMT-409", failedEvent.ErrorCode);
+
+        var hold = await verify.FundsHolds
+            .AsNoTracking()
+            .SingleAsync(item => item.PaymentId == outcome.Payment.PaymentId);
+        Assert.Equal("RELEASED", hold.Status);
+        Assert.Equal(1, await verify.LedgerEntries.CountAsync(
+            item => item.PaymentId == outcome.Payment.PaymentId && item.Type == "RELEASE"));
+        Assert.Equal(0, await verify.LedgerEntries.CountAsync(
+            item => item.PaymentId == outcome.Payment.PaymentId && item.Type == "CAPTURE"));
+
+        var notification = await verify.Notifications.AsNoTracking()
+            .SingleAsync(item => item.PaymentId == outcome.Payment.PaymentId);
+        Assert.Equal("SMS", notification.Channel);
+        Assert.Equal("+201000000001", notification.Recipient);
+        Assert.Contains(
+            "AquaCo rejected the payment because the account amount is invalid",
+            notification.Message,
+            StringComparison.Ordinal);
+
+        var smsSender = new RecordingSmsSender();
+        await new NotificationService(verify, [smsSender]).ProcessPendingAsync();
+        var sent = Assert.Single(smsSender.Messages);
+        Assert.Equal(notification.Recipient, sent.Recipient);
+        Assert.Contains(
+            "AquaCo rejected the payment because the account amount is invalid",
+            sent.Message,
+            StringComparison.Ordinal);
+
+        var delivered = await verify.Notifications.AsNoTracking()
+            .SingleAsync(item => item.PaymentId == outcome.Payment.PaymentId);
+        Assert.Equal("DELIVERED", delivered.Status);
+    }
+
+    [Fact]
+    public async Task Unknown_biller_outcome_keeps_the_hold_and_schedules_the_first_retry()
     {
         await using var db = NewContext();
         var adapter = new DelegateBillerAdapter(
@@ -265,7 +351,16 @@ public sealed class PaymentExecutionPipelineTests : IDisposable
 
         await using var verify = NewContext();
         var payment = await verify.Payments.AsNoTracking().SingleAsync(item => item.Id == outcome.Payment.PaymentId);
-        Assert.True(payment.AwaitingReconciliation);
+        Assert.False(payment.AwaitingReconciliation);
+        var retry = await verify.RetryAttempts
+            .AsNoTracking()
+            .SingleAsync(item => item.PaymentId == payment.Id);
+        Assert.Equal(1, retry.AttemptNo);
+        Assert.Null(retry.ExecutedAt);
+        Assert.InRange(
+            retry.ScheduledAt,
+            payment.UpdatedAt.AddMinutes(1).AddSeconds(-1),
+            payment.UpdatedAt.AddMinutes(1).AddSeconds(1));
 
         var hold = await verify.FundsHolds.AsNoTracking().SingleAsync(item => item.PaymentId == payment.Id);
         Assert.Equal("ACTIVE", hold.Status);
@@ -280,6 +375,360 @@ public sealed class PaymentExecutionPipelineTests : IDisposable
         var balance = await CreateWalletService(verify).GetWalletBalanceAsync(_customer.UserId);
         Assert.Equal(895m, balance.AvailableBalance);
         Assert.Equal(105m, balance.HeldBalance);
+    }
+
+    [Fact]
+    public async Task Biller_timeout_transitions_to_unknown_and_keeps_funds_held()
+    {
+        await using var db = NewContext();
+        var adapter = new AsyncDelegateBillerAdapter(
+            "test",
+            async (_, cancellationToken) =>
+            {
+                await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+                throw new InvalidOperationException("The timeout should cancel this request.");
+            });
+        var service = new PaymentProcessingService(
+            db,
+            CreatePipeline(
+                db,
+                [adapter],
+                paymentsOptions: new PaymentsOptions { BillerTimeoutSeconds = 1 }));
+
+        var outcome = await service.CreatePaymentAsync(NewRequest(100m, "pipeline-timeout-key"));
+
+        Assert.Equal("Unknown", outcome.Payment.State);
+        await using var verify = NewContext();
+        var payment = await verify.Payments.AsNoTracking()
+            .SingleAsync(item => item.Id == outcome.Payment.PaymentId);
+        var hold = await verify.FundsHolds.AsNoTracking()
+            .SingleAsync(item => item.PaymentId == payment.Id);
+        Assert.Equal("ACTIVE", hold.Status);
+        Assert.Equal(1, await verify.RetryAttempts.CountAsync(item => item.PaymentId == payment.Id));
+        var timeoutEvent = await verify.PaymentHistoryEvents.AsNoTracking()
+            .SingleAsync(item => item.PaymentId == payment.Id &&
+                                 item.FromState == "SentToBiller" &&
+                                 item.ToState == "Unknown");
+        Assert.Equal("BILLER_TIMEOUT", timeoutEvent.ErrorCode);
+    }
+
+    [Fact]
+    public async Task Unknown_payment_retries_at_one_five_and_fifteen_minutes_then_stops()
+    {
+        var sends = 0;
+        var adapter = new DelegateBillerAdapter("test", _ =>
+        {
+            sends++;
+            return BillerDispatchResult.Unknown("BILLER_TIMEOUT", "No response.");
+        });
+
+        await using var db = NewContext();
+        var outcome = await ProcessAsync(db, adapter, 100m, "retry-sequence-key");
+        var paymentId = outcome.Payment.PaymentId;
+
+        for (var attemptNo = 1; attemptNo <= 3; attemptNo++)
+        {
+            var attempt = await db.RetryAttempts
+                .SingleAsync(item => item.PaymentId == paymentId && item.AttemptNo == attemptNo);
+            attempt.ScheduledAt = DateTime.UtcNow.AddSeconds(-1);
+            await db.SaveChangesAsync();
+
+            await CreatePipeline(db, [adapter]).RetryAsync(attempt.Id);
+
+            if (attemptNo == 1)
+            {
+                var firstRetryAt = await db.RetryAttempts
+                    .Where(item => item.PaymentId == paymentId && item.AttemptNo == 2)
+                    .Select(item => item.ScheduledAt)
+                    .SingleAsync();
+                Assert.InRange(
+                    firstRetryAt,
+                    DateTime.UtcNow.AddMinutes(5).AddSeconds(-2),
+                    DateTime.UtcNow.AddMinutes(5).AddSeconds(2));
+            }
+            else if (attemptNo == 2)
+            {
+                var secondRetryAt = await db.RetryAttempts
+                    .Where(item => item.PaymentId == paymentId && item.AttemptNo == 3)
+                    .Select(item => item.ScheduledAt)
+                    .SingleAsync();
+                Assert.InRange(
+                    secondRetryAt,
+                    DateTime.UtcNow.AddMinutes(15).AddSeconds(-2),
+                    DateTime.UtcNow.AddMinutes(15).AddSeconds(2));
+            }
+        }
+
+        Assert.Equal(4, sends);
+        Assert.Equal(3, await db.RetryAttempts.CountAsync(item => item.PaymentId == paymentId));
+        Assert.All(
+            await db.RetryAttempts.Where(item => item.PaymentId == paymentId).ToListAsync(),
+            attempt => Assert.NotNull(attempt.ExecutedAt));
+        var payment = await db.Payments.AsNoTracking().SingleAsync(item => item.Id == paymentId);
+        Assert.Equal("Unknown", payment.State);
+        Assert.True(payment.AwaitingReconciliation);
+
+        var hold = await db.FundsHolds.AsNoTracking().SingleAsync(item => item.PaymentId == paymentId);
+        Assert.Equal("ACTIVE", hold.Status);
+        Assert.DoesNotContain(await db.LedgerEntries
+            .Where(item => item.PaymentId == paymentId)
+            .ToListAsync(), entry => entry.Type is "CAPTURE" or "RELEASE");
+    }
+
+    [Fact]
+    public async Task Active_retry_lease_is_renewed_while_the_biller_request_is_running()
+    {
+        var paymentId = await SeedPaymentAsync();
+        await CreateActiveHoldAsync(paymentId);
+        await SetPaymentStateAsync(paymentId, "Unknown");
+        var attemptId = Guid.NewGuid();
+        await using (var setup = NewContext())
+        {
+            setup.RetryAttempts.Add(new RetryAttempt
+            {
+                Id = attemptId,
+                PaymentId = paymentId,
+                AttemptNo = 1,
+                ScheduledAt = DateTime.UtcNow.AddSeconds(-1)
+            });
+            await setup.SaveChangesAsync();
+        }
+
+        var requestStarted = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseRequest = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        var sends = 0;
+        var adapter = new AsyncDelegateBillerAdapter(
+            "test",
+            async (_, cancellationToken) =>
+            {
+                if (Interlocked.Increment(ref sends) == 1)
+                {
+                    requestStarted.TrySetResult();
+                    await releaseRequest.Task.WaitAsync(cancellationToken);
+                }
+
+                return BillerDispatchResult.Unknown("BILLER_TIMEOUT", "No response.");
+            });
+
+        await using var firstDb = NewContext();
+        await using var secondDb = NewContext();
+        Task? firstWorker = null;
+        Task? secondWorker = null;
+        var watchdog = TimeSpan.FromSeconds(10);
+        try
+        {
+            firstWorker = CreatePipeline(
+                firstDb,
+                [adapter],
+                TimeSpan.FromMilliseconds(100),
+                TimeSpan.FromMilliseconds(20))
+                .RetryAsync(attemptId);
+
+            using (var startTimeout = new CancellationTokenSource())
+            {
+                var timeoutTask = Task.Delay(watchdog, startTimeout.Token);
+                var startedOrFinished = await Task.WhenAny(requestStarted.Task, firstWorker, timeoutTask);
+                startTimeout.Cancel();
+
+                if (startedOrFinished == firstWorker)
+                {
+                    await firstWorker;
+                    throw new InvalidOperationException(
+                        "The retry worker completed before the biller request started.");
+                }
+
+                if (startedOrFinished != requestStarted.Task)
+                {
+                    throw new TimeoutException(
+                        "The biller request did not start before the test watchdog elapsed.");
+                }
+            }
+
+            var initialClaimValue = await ReadRetryClaimValueAsync(attemptId, CancellationToken.None);
+            Assert.True(
+                TryParseRetryClaim(initialClaimValue, out var claimToken, out var initialExpiryTicks),
+                "The retry claim must be persisted while the biller request is blocked.");
+
+            using (var renewalTimeout = new CancellationTokenSource(watchdog))
+            {
+                var renewed = false;
+                try
+                {
+                    while (!renewalTimeout.IsCancellationRequested)
+                    {
+                        if (firstWorker.IsCompleted)
+                        {
+                            await firstWorker;
+                            throw new InvalidOperationException(
+                                "The retry worker completed before its active claim was renewed.");
+                        }
+
+                        var currentClaimValue = await ReadRetryClaimValueAsync(
+                            attemptId,
+                            renewalTimeout.Token);
+                        if (TryParseRetryClaim(
+                                currentClaimValue,
+                                out var currentToken,
+                                out var currentExpiryTicks))
+                        {
+                            Assert.Equal(claimToken, currentToken);
+                            if (currentExpiryTicks > initialExpiryTicks)
+                            {
+                                renewed = true;
+                                break;
+                            }
+                        }
+
+                        await Task.Delay(TimeSpan.FromMilliseconds(10), renewalTimeout.Token);
+                    }
+                }
+                catch (OperationCanceledException) when (renewalTimeout.IsCancellationRequested)
+                {
+                }
+
+                Assert.True(
+                    renewed,
+                    "The persisted retry claim expiry did not advance while the biller request was blocked.");
+            }
+
+            secondWorker = CreatePipeline(
+                    secondDb,
+                    [adapter],
+                    TimeSpan.FromMilliseconds(100),
+                    TimeSpan.FromMilliseconds(20))
+                .RetryAsync(attemptId);
+            await secondWorker.WaitAsync(watchdog);
+
+            Assert.Equal(1, Volatile.Read(ref sends));
+        }
+        finally
+        {
+            releaseRequest.TrySetResult();
+            if (secondWorker is not null)
+            {
+                await secondWorker.WaitAsync(watchdog);
+            }
+
+            if (firstWorker is not null)
+            {
+                await firstWorker.WaitAsync(watchdog);
+            }
+        }
+
+        Assert.Equal(1, Volatile.Read(ref sends));
+
+        async Task<string?> ReadRetryClaimValueAsync(
+            Guid retryId,
+            CancellationToken cancellationToken)
+        {
+            await using var context = NewContext();
+            return await context.RetryAttempts
+                .AsNoTracking()
+                .Where(attempt => attempt.Id == retryId)
+                .Select(attempt => attempt.Result)
+                .SingleAsync(cancellationToken);
+        }
+
+        static bool TryParseRetryClaim(
+            string? value,
+            out string token,
+            out long expiryTicks)
+        {
+            token = string.Empty;
+            expiryTicks = 0;
+            if (value is null)
+            {
+                return false;
+            }
+
+            var parts = value.Split(':');
+            if (parts.Length != 3 ||
+                !string.Equals(parts[0], "CLAIMED", StringComparison.Ordinal) ||
+                string.IsNullOrEmpty(parts[1]) ||
+                !long.TryParse(
+                    parts[2],
+                    NumberStyles.None,
+                    CultureInfo.InvariantCulture,
+                    out expiryTicks))
+            {
+                return false;
+            }
+
+            token = parts[1];
+            return true;
+        }
+    }
+
+    [Theory]
+    [InlineData(NormalizedBillerCallbackOutcome.Succeeded, "CAPTURED", "CAPTURE", "Completed")]
+    [InlineData(NormalizedBillerCallbackOutcome.Failed, "RELEASED", "RELEASE", "Refunded")]
+    public async Task Concurrent_duplicate_topupnet_callbacks_apply_wallet_outcome_once(
+        NormalizedBillerCallbackOutcome callbackOutcome,
+        string expectedHoldStatus,
+        string expectedLedgerType,
+        string expectedPaymentState)
+    {
+        var paymentId = await SeedPaymentAsync();
+        await CreateActiveHoldAsync(paymentId);
+        await SetPaymentStateAsync(paymentId, "Unknown");
+        await SetBillerAdapterKeyAsync("topupnet");
+        await using var setup = NewContext();
+        var targetPayment = await setup.Payments
+            .SingleAsync(item => item.Id == paymentId);
+        var clientReference = targetPayment.Reference;
+        setup.RetryAttempts.Add(new RetryAttempt
+        {
+            Id = Guid.NewGuid(),
+            PaymentId = paymentId,
+            AttemptNo = 1,
+            ScheduledAt = DateTime.UtcNow.AddMinutes(1)
+        });
+        await setup.SaveChangesAsync();
+
+        var callbacks = new[]
+        {
+            NewCallback("event-duplicate", callbackOutcome, clientReference),
+            NewCallback("event-duplicate", callbackOutcome, clientReference),
+            NewCallback("event-distinct", callbackOutcome, clientReference)
+        };
+        var callbackLogger = new RecordingLogger<TopUpNetCallbackHandoff>();
+        await Task.WhenAll(callbacks.Select(callback => Task.Run(async () =>
+        {
+            await using var context = NewContext();
+            await CreateCallbackHandoff(context, callbackLogger).HandoffAsync(callback);
+        })));
+
+        await using var verify = NewContext();
+        var payment = await verify.Payments.AsNoTracking().SingleAsync(item => item.Id == paymentId);
+        Assert.Equal(expectedPaymentState, payment.State);
+        Assert.False(payment.AwaitingReconciliation);
+        var hold = await verify.FundsHolds.AsNoTracking().SingleAsync(item => item.PaymentId == paymentId);
+        Assert.Equal(expectedHoldStatus, hold.Status);
+        Assert.Equal(1, await verify.LedgerEntries.CountAsync(
+            item => item.PaymentId == paymentId && item.Type == expectedLedgerType));
+        Assert.Equal(0, await verify.LedgerEntries
+            .Where(item => item.PaymentId == paymentId)
+            .CountAsync(entry =>
+                (entry.Type == "CAPTURE" || entry.Type == "RELEASE") &&
+                entry.Type != expectedLedgerType));
+        Assert.Equal(2, await verify.Callbacks.CountAsync(item => item.PaymentId == paymentId));
+        Assert.Equal(1, await verify.Callbacks.CountAsync(
+            item => item.PaymentId == paymentId && item.Outcome.StartsWith("APPLIED_")));
+        Assert.Contains(
+            callbackLogger.Entries,
+            entry => entry.Level == LogLevel.Information &&
+                     entry.Message.Contains("duplicate", StringComparison.OrdinalIgnoreCase));
+        Assert.All(callbackLogger.Entries, entry =>
+        {
+            Assert.DoesNotContain(clientReference, entry.Message, StringComparison.Ordinal);
+            Assert.DoesNotContain("event-duplicate", entry.Message, StringComparison.Ordinal);
+            Assert.DoesNotContain("provider-event-duplicate", entry.Message, StringComparison.Ordinal);
+        });
+        var retry = await verify.RetryAttempts.SingleAsync(item => item.PaymentId == paymentId);
+        Assert.NotNull(retry.ExecutedAt);
+        Assert.Equal("RESOLVED_BY_CALLBACK", retry.Result);
     }
 
     [Fact]
@@ -554,7 +1003,8 @@ public sealed class PaymentExecutionPipelineTests : IDisposable
 
         await using var verify = NewContext();
         var payment = await verify.Payments.AsNoTracking().SingleAsync(item => item.Id == outcome.Payment.PaymentId);
-        Assert.True(payment.AwaitingReconciliation);
+        Assert.False(payment.AwaitingReconciliation);
+        Assert.Equal(1, await verify.RetryAttempts.CountAsync(item => item.PaymentId == payment.Id));
 
         var hold = await verify.FundsHolds.AsNoTracking().SingleAsync(item => item.PaymentId == payment.Id);
         Assert.Equal("ACTIVE", hold.Status);
@@ -663,7 +1113,12 @@ public sealed class PaymentExecutionPipelineTests : IDisposable
         return new PaymentProcessingService(db, pipeline);
     }
 
-    private PaymentExecutionPipeline CreatePipeline(PayLinkDbContext db, IBillerAdapter[] adapters)
+    private PaymentExecutionPipeline CreatePipeline(
+        PayLinkDbContext db,
+        IBillerAdapter[] adapters,
+        TimeSpan? retryClaimLease = null,
+        TimeSpan? retryClaimRenewalInterval = null,
+        PaymentsOptions? paymentsOptions = null)
     {
         var walletRepository = new EfAccountsAndWalletRepository(db);
         var walletService = new AccountsAndWalletService(walletRepository, _paymentActorContext);
@@ -694,7 +1149,43 @@ public sealed class PaymentExecutionPipelineTests : IDisposable
             systemActorProvider,
             _paymentActorContext,
             TimeProvider.System,
-            Options.Create(new PaymentsOptions()));
+            Options.Create(paymentsOptions ?? new PaymentsOptions()),
+            new NotificationService(db, Array.Empty<INotificationSender>()),
+            NullLogger<PaymentExecutionPipeline>.Instance,
+            _scopeProvider.GetRequiredService<IServiceScopeFactory>(),
+            retryClaimLease ?? TimeSpan.FromMinutes(2),
+            retryClaimRenewalInterval ?? TimeSpan.FromSeconds(30));
+    }
+
+    private TopUpNetCallbackHandoff CreateCallbackHandoff(
+        PayLinkDbContext db,
+        ILogger<TopUpNetCallbackHandoff>? logger = null)
+    {
+        var walletRepository = new EfAccountsAndWalletRepository(db);
+        var walletService = new AccountsAndWalletService(
+            walletRepository,
+            new PaymentActorContext(_actorContext));
+        var feeService = new FeesAndCommissionsService(
+            new EfFeesAndCommissionsRepository(db),
+            new PaymentActorContext(_actorContext),
+            [
+                new FixedFeeStrategy(),
+                new PercentageFeeStrategy(),
+                new TieredFeeStrategy(),
+                new PromotionalFeeStrategy()
+            ],
+            walletRepository,
+            TimeProvider.System,
+            Options.Create(new FeesAndCommissionsOptions()));
+        var actorScopes = new PaymentActorContext(_actorContext);
+        return new TopUpNetCallbackHandoff(
+            db,
+            walletService,
+            new PaymentSystemActorProvider(db, Options.Create(new PaymentsOptions()), TimeProvider.System),
+            actorScopes,
+            feeService,
+            TimeProvider.System,
+            logger ?? NullLogger<TopUpNetCallbackHandoff>.Instance);
     }
 
     private AccountsAndWalletService CreateWalletService(PayLinkDbContext db) =>
@@ -758,6 +1249,14 @@ public sealed class PaymentExecutionPipelineTests : IDisposable
         await db.SaveChangesAsync();
     }
 
+    private async Task SetBillerAdapterKeyAsync(string adapterKey)
+    {
+        await using var db = NewContext();
+        var biller = await db.Billers.SingleAsync(item => item.Id == _billerId);
+        biller.AdapterKey = adapterKey;
+        await db.SaveChangesAsync();
+    }
+
     private async Task MarkHoldReleasedAsync(Guid paymentId)
     {
         await using var db = NewContext();
@@ -780,6 +1279,19 @@ public sealed class PaymentExecutionPipelineTests : IDisposable
 
     private CreatePaymentRequest NewRequest(decimal amount, string key, Guid? agentId = null) =>
         new(_customer.UserId, _serviceId, amount, key, agentId);
+
+    private static NormalizedBillerCallback NewCallback(
+        string eventId,
+        NormalizedBillerCallbackOutcome outcome,
+        string clientReference) =>
+        new(
+            eventId,
+            clientReference,
+            $"provider-{eventId}",
+            outcome,
+            outcome == NormalizedBillerCallbackOutcome.Failed ? "TOPUPNET_FAILED" : null,
+            outcome == NormalizedBillerCallbackOutcome.Failed ? "Provider rejected payment." : null,
+            DateTimeOffset.UtcNow);
 
     private async Task<string> LoadRejectionReasonAsync(Guid paymentId)
     {
@@ -853,6 +1365,80 @@ public sealed class PaymentExecutionPipelineTests : IDisposable
         {
             cancellationToken.ThrowIfCancellationRequested();
             return Task.FromResult(_send(request));
+        }
+    }
+
+    private sealed class AsyncDelegateBillerAdapter : IBillerAdapter
+    {
+        private readonly string _adapterKey;
+        private readonly Func<BillerDispatchRequest, CancellationToken, Task<BillerDispatchResult>> _send;
+
+        public AsyncDelegateBillerAdapter(
+            string adapterKey,
+            Func<BillerDispatchRequest, CancellationToken, Task<BillerDispatchResult>> send)
+        {
+            _adapterKey = adapterKey;
+            _send = send;
+        }
+
+        public bool CanHandle(string adapterKey) =>
+            string.Equals(adapterKey, _adapterKey, StringComparison.OrdinalIgnoreCase);
+
+        public Task<BillerDispatchResult> SendAsync(
+            BillerDispatchRequest request,
+            CancellationToken cancellationToken = default) =>
+            _send(request, cancellationToken);
+    }
+
+    private sealed class FixedProviderResultAdapter(
+        string adapterKey,
+        BillerPaymentResultDto paymentResult) : IntegrationBillerAdapter
+    {
+        public string AdapterKey { get; } = adapterKey;
+
+        public Task<BillerInquiryResultDto> InquireAsync(
+            BillerInquiryRequestDto request,
+            CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
+        public Task<BillerPaymentResultDto> SubmitPaymentAsync(
+            BillerPaymentRequestDto request,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult(paymentResult);
+    }
+
+    private sealed class RecordingLogger<T> : ILogger<T>
+    {
+        private readonly ConcurrentQueue<(LogLevel Level, string Message)> _entries = new();
+
+        public IReadOnlyCollection<(LogLevel Level, string Message)> Entries => _entries.ToArray();
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(
+            LogLevel logLevel,
+            EventId eventId,
+            TState state,
+            Exception? exception,
+            Func<TState, Exception?, string> formatter) =>
+            _entries.Enqueue((logLevel, formatter(state, exception)));
+    }
+
+    private sealed class RecordingSmsSender : INotificationSender
+    {
+        public NotificationChannel Channel => NotificationChannel.SMS;
+
+        public List<(string Recipient, string Message)> Messages { get; } = [];
+
+        public Task SendAsync(
+            string recipient,
+            string message,
+            CancellationToken cancellationToken = default)
+        {
+            Messages.Add((recipient, message));
+            return Task.CompletedTask;
         }
     }
 }

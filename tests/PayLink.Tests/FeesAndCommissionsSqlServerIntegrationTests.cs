@@ -20,7 +20,8 @@ public sealed class FeesAndCommissionsSqlServerIntegrationTests
     public async Task Commission_migration_rejects_ledger_entry_without_payment_id()
     {
         await using var database = await IsolatedSqlServerDatabase.CreateAsync(PreCommissionMigrationId);
-        var customer = await AccountsAndWalletTestData.CreateCustomerAsync(database.Context);
+        var customer = await AccountsAndWalletTestData
+            .CreateCustomerForPreMobileNumberSchemaAsync(database.Context);
         var ledgerEntryId = Guid.NewGuid();
         database.Context.LedgerEntries.Add(new LedgerEntry
         {
@@ -299,7 +300,8 @@ public sealed class FeesAndCommissionsSqlServerIntegrationTests
             decimal commission,
             decimal? commissionLedgerAmount)
     {
-        var customer = await AccountsAndWalletTestData.CreateCustomerAsync(dbContext);
+        var customer = await AccountsAndWalletTestData
+            .CreateCustomerForPreMobileNumberSchemaAsync(dbContext);
         var agent = await AccountsAndWalletTestData.CreateAgentAsync(dbContext);
         var payment = await AccountsAndWalletTestData.CreatePaymentAsync(
             dbContext,

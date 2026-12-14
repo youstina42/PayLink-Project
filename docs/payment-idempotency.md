@@ -76,12 +76,12 @@ concurrency are proven by `PaymentIdempotencySqlServerIntegrationTests`.
 ## Known crash windows and targeted repair
 
 The approved sequence persists the `Payment` and `IdempotencyKey`, then executes
-the pipeline. A replay never re-executes an `Initiated` or `FundsHeld` payment
-because there is still no atomic dispatch claim/lease (Task 4).
+the pipeline. An idempotency replay never re-dispatches an `Initiated` or
+`FundsHeld` payment.
 
 - **Stops before `ExecuteAsync` runs:** the payment stays `Initiated` with no hold
   and no biller call. A retry replays it without executing the pipeline; recovery
-  still needs the Task 4 claim.
+  still requires operational reconciliation.
 - **Crash after the hold commits but before `Initiated -> FundsHeld` commits:**
   the payment is `Initiated` with an `ACTIVE` hold. When the pipeline is executed
   explicitly, it detects the existing hold, reuses the persisted fee/total, repairs
@@ -109,7 +109,7 @@ The following limits are explicitly approved for this GREEN slice. They are
    migration).
 2. **Pipeline failure recovery:** a payment that crashes before any hold exists
    still remains `Initiated`, and a retry replays it without re-executing the
-   pipeline. Automatic retry/claim semantics are deferred to **Task 4**. Terminal
+   pipeline. Automatic initiation recovery remains out of scope. Terminal
    wallet-outcome repair is implemented, but a `FundsHeld` payment whose biller is
    unavailable remains blocked until retry or reconciliation resolves it.
 

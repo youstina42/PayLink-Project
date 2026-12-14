@@ -30,9 +30,9 @@ namespace PayLink.Api.Modules.Payments.Application.Services;
 /// runs, the payment remains in the Initiated state with no hold taken and no
 /// biller call made. Every retry then replays that stored Initiated payment and
 /// deliberately does not re-run the pipeline, because a duplicate request must
-/// never execute twice. Recovery needs a claim/lease marker on the payment and is
-/// deferred to Task 4; until then this limitation is documented rather than
-/// worked around with an unsafe retry. Replays do repair terminal payments
+/// never execute twice. Recovery before pipeline execution still needs a separate
+/// initiation claim/lease, so this limitation is documented rather than worked
+/// around with an unsafe replay. Replays do repair terminal payments
 /// (Completed/Failed) whose wallet outcome did not commit, because those branches
 /// only retry idempotent capture/release and never dispatch.
 ///
@@ -365,7 +365,7 @@ public sealed class PaymentProcessingService : IPaymentProcessingService
         // (hold id, ledger type), and Failed -> Refunded is idempotent because the
         // transition is skipped when the state already matches. Initiated and
         // FundsHeld are deliberately not re-executed here: without an atomic dispatch
-        // claim (Task 4) a replay could race the original request and dispatch twice.
+        // claim a replay could race the original request and dispatch twice.
         if (string.Equals(payment.State, PaymentStates.Completed, StringComparison.Ordinal) ||
             string.Equals(payment.State, PaymentStates.Failed, StringComparison.Ordinal))
         {

@@ -24,6 +24,7 @@ using PayLink.Api.Modules.Payments.Application.Interfaces;
 using PayLink.Api.Modules.Payments.Application.Services;
 using PayLink.Api.Modules.Payments.Application.Services.FraudChecks;
 using PayLink.Api.Modules.Payments.Infrastructure.Billers;
+using PayLink.Api.Modules.Payments.Infrastructure.Background;
 using PayLink.Api.Modules.Payments.Infrastructure.Security;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -69,11 +70,24 @@ builder.Services.AddScoped<IFraudCheckChain, FraudCheckChain>();
 // Payment processing pipeline (Person 3, Task 1)
 builder.Services.Configure<PaymentsOptions>(
     builder.Configuration.GetSection(PaymentsOptions.SectionName));
-builder.Services.AddScoped<IBillerAdapter, SimulatedBillerAdapter>();
+if (builder.Environment.IsDevelopment())
+{
+    builder.Services.AddScoped<IBillerAdapter, SimulatedBillerAdapter>();
+}
+else
+{
+    builder.Services.AddScoped<IBillerAdapter,
+        PayLink.Api.Modules.BillerIntegration.Infrastructure.Adapters.PaymentBillerAdapter>();
+}
 builder.Services.AddScoped<IBillerAdapterRegistry, BillerAdapterRegistry>();
 builder.Services.AddScoped<IPaymentSystemActorProvider, PaymentSystemActorProvider>();
-builder.Services.AddScoped<IPaymentExecutionPipeline, PaymentExecutionPipeline>();
+builder.Services.AddScoped<PaymentExecutionPipeline>();
+builder.Services.AddScoped<IPaymentExecutionPipeline>(provider =>
+    provider.GetRequiredService<PaymentExecutionPipeline>());
+builder.Services.AddScoped<IPaymentRetryExecutor>(provider =>
+    provider.GetRequiredService<PaymentExecutionPipeline>());
 builder.Services.AddScoped<IPaymentProcessingService, PaymentProcessingService>();
+builder.Services.AddHostedService<PaymentRetryWorker>();
 
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddOpenApi();

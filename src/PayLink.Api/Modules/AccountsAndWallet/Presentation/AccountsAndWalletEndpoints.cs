@@ -120,7 +120,8 @@ public static class AccountsAndWalletEndpoints
                                 request.Name,
                                 request.Password,
                                 request.Currency,
-                                request.RegistrationOperationId),
+                                request.RegistrationOperationId,
+                                request.MobileNumber),
                             cancellationToken),
                         result => TypedResults.Created(
                             $"/api/accounts/customers/{result.CustomerId}",
@@ -172,6 +173,45 @@ public static class AccountsAndWalletEndpoints
             .WithSummary("Get customer account information")
             .WithDescription("Returns information for the authenticated customer or an authorized support actor.")
             .Produces<CustomerInformationApiResponse>(StatusCodes.Status200OK)
+            .ProducesProblem(StatusCodes.Status401Unauthorized)
+            .ProducesProblem(StatusCodes.Status403Forbidden)
+            .ProducesProblem(StatusCodes.Status404NotFound)
+            .ProducesProblem(StatusCodes.Status500InternalServerError);
+
+        app.MapPut("/api/accounts/customers/{customerId:guid}/mobile-number",
+                async Task<IResult> (
+                    Guid customerId,
+                    UpdateCustomerMobileNumberApiRequest request,
+                    IAccountsAndWalletService service,
+                    HttpContext context,
+                    ILoggerFactory loggerFactory,
+                    CancellationToken cancellationToken) =>
+                {
+                    if (request is null)
+                    {
+                        return AccountsAndWalletApiErrors.BadRequest(context, "A request body is required.");
+                    }
+
+                    return await AccountsAndWalletApiErrors.ExecuteAsync(
+                        async () =>
+                        {
+                            await service.UpdateCustomerMobileNumberAsync(
+                                new UpdateCustomerMobileNumberRequest(customerId, request.MobileNumber),
+                                cancellationToken);
+                            return true;
+                        },
+                        _ => TypedResults.NoContent(),
+                        context,
+                        loggerFactory.CreateLogger(nameof(AccountsAndWalletEndpoints)),
+                        cancellationToken);
+                })
+            .RequireAuthorization(policy => policy.RequireRole(CustomerRole))
+            .ValidateRequest<UpdateCustomerMobileNumberApiRequest>()
+            .WithName("UpdateCustomerMobileNumber")
+            .WithSummary("Update the authenticated customer's mobile number")
+            .WithDescription("Updates the customer's SMS destination. Customers can update only their own number.")
+            .Produces(StatusCodes.Status204NoContent)
+            .ProducesProblem(StatusCodes.Status400BadRequest)
             .ProducesProblem(StatusCodes.Status401Unauthorized)
             .ProducesProblem(StatusCodes.Status403Forbidden)
             .ProducesProblem(StatusCodes.Status404NotFound)

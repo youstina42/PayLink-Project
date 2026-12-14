@@ -21,7 +21,8 @@ public sealed class AccountsAndWalletHttpTests
             Name = "HTTP registered customer",
             Password = "safe-test-password",
             Currency = "EGP",
-            RegistrationOperationId = Guid.NewGuid()
+            RegistrationOperationId = Guid.NewGuid(),
+            MobileNumber = "+201000000001"
         };
 
         using var created = await host.SendAsync(
@@ -40,6 +41,11 @@ public sealed class AccountsAndWalletHttpTests
         Assert.NotNull(created.Headers.Location);
         Assert.Equal("Basic", response!.VerificationLevel);
         Assert.Equal(HttpStatusCode.Conflict, duplicate.StatusCode);
+        var persistedMobile = await host.ReadDatabaseAsync(db => db.Customers
+            .Where(item => item.UserId == response.CustomerId)
+            .Select(item => item.MobileNumber)
+            .SingleAsync());
+        Assert.Equal("+201000000001", persistedMobile);
     }
 
     [Fact]
@@ -58,7 +64,8 @@ public sealed class AccountsAndWalletHttpTests
                 Name = "  \t ",
                 Password = "safe-test-password",
                 Currency = "EGP",
-                RegistrationOperationId = Guid.NewGuid()
+                RegistrationOperationId = Guid.NewGuid(),
+                MobileNumber = "+201000000001"
             });
         var body = await response.Content.ReadAsStringAsync();
 
@@ -68,6 +75,51 @@ public sealed class AccountsAndWalletHttpTests
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
         Assert.Equal("application/problem+json", response.Content.Headers.ContentType!.MediaType);
         Assert.Contains("\"Name\"", body, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task Registration_without_a_mobile_number_is_rejected()
+    {
+        await using var host = await Person1ApiTestHost.StartAsync();
+        using var response = await host.SendAsync(
+            HttpMethod.Post,
+            "/api/accounts/customers",
+            body: new
+            {
+                Name = "HTTP customer without mobile",
+                Password = "safe-test-password",
+                Currency = "EGP",
+                RegistrationOperationId = Guid.NewGuid()
+            });
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Customer_can_update_their_mobile_number_but_not_another_customers()
+    {
+        await using var host = await Person1ApiTestHost.StartAsync();
+        using var update = await host.SendAsync(
+            HttpMethod.Put,
+            $"/api/accounts/customers/{host.CustomerId}/mobile-number",
+            host.CustomerId,
+            "Customer",
+            new UpdateCustomerMobileNumberApiRequest { MobileNumber = "+201234567890" });
+
+        var persistedMobile = await host.ReadDatabaseAsync(db => db.Customers
+            .Where(item => item.UserId == host.CustomerId)
+            .Select(item => item.MobileNumber)
+            .SingleAsync());
+        using var crossCustomer = await host.SendAsync(
+            HttpMethod.Put,
+            $"/api/accounts/customers/{host.CustomerId}/mobile-number",
+            host.OtherCustomerId,
+            "Customer",
+            new UpdateCustomerMobileNumberApiRequest { MobileNumber = "+201098765432" });
+
+        Assert.Equal(HttpStatusCode.NoContent, update.StatusCode);
+        Assert.Equal("+201234567890", persistedMobile);
+        Assert.Equal(HttpStatusCode.Forbidden, crossCustomer.StatusCode);
     }
 
     [Fact]

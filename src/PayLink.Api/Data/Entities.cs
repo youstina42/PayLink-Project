@@ -17,6 +17,7 @@ public class Customer
 {
     public Guid UserId { get; set; }
     public string VerificationLevel { get; set; } = string.Empty;
+    public string? MobileNumber { get; set; }
     public DateTime RegisteredAt { get; set; }
     public Guid? RegistrationOperationId { get; set; }
 }

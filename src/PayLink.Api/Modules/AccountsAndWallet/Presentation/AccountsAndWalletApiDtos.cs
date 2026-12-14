@@ -19,6 +19,22 @@ public sealed record RegisterCustomerApiRequest
 
     /// <summary>Unique idempotency key for this registration request.</summary>
     public required Guid RegistrationOperationId { get; init; }
+
+    /// <summary>Mobile number used for payment-failure SMS notifications, in E.164 format.</summary>
+    [Required]
+    [RegularExpression(@"^\+[1-9][0-9]{7,14}$")]
+    [MaxLength(32)]
+    public required string MobileNumber { get; init; }
+}
+
+/// <summary>Request body for updating the authenticated customer's mobile number.</summary>
+public sealed record UpdateCustomerMobileNumberApiRequest
+{
+    /// <summary>New mobile number used for payment-failure SMS notifications, in E.164 format.</summary>
+    [Required]
+    [RegularExpression(@"^\+[1-9][0-9]{7,14}$")]
+    [MaxLength(32)]
+    public required string MobileNumber { get; init; }
 }
 
 /// <summary>Request body containing an audit reason.</summary>

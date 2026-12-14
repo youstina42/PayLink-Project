@@ -24,6 +24,7 @@ public sealed class BillerIntegrationRegistrationTests
         var services = new ServiceCollection();
         services.AddSingleton<IConfiguration>(configuration);
         services.AddSingleton<TimeProvider>(TimeProvider.System);
+        services.AddScoped<ITopUpNetCallbackHandoff, UnavailableTopUpNetCallbackHandoff>();
         services.AddBillerIntegration(configuration);
 
         using var provider = services.BuildServiceProvider();
@@ -54,7 +55,7 @@ public sealed class BillerIntegrationRegistrationTests
     }
 
     [Fact]
-    public async Task Default_callback_handoff_is_registered_and_fails_closed()
+    public void Default_callback_handoff_is_registered()
     {
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
@@ -68,21 +69,10 @@ public sealed class BillerIntegrationRegistrationTests
         var services = new ServiceCollection();
         services.AddBillerIntegration(configuration);
 
-        using var provider = services.BuildServiceProvider();
-        using var scope = provider.CreateScope();
-        var handoff = scope.ServiceProvider.GetRequiredService<ITopUpNetCallbackHandoff>();
-        var callback = new NormalizedBillerCallback(
-            "event-1",
-            "client-1",
-            "provider-1",
-            NormalizedBillerCallbackOutcome.Succeeded,
-            null,
-            null,
-            DateTimeOffset.UtcNow);
-
-        Assert.IsType<UnavailableTopUpNetCallbackHandoff>(handoff);
-        await Assert.ThrowsAsync<InvalidOperationException>(
-            async () => await handoff.HandoffAsync(callback));
+        var registration = Assert.Single(
+            services,
+            descriptor => descriptor.ServiceType == typeof(ITopUpNetCallbackHandoff));
+        Assert.Equal(typeof(TopUpNetCallbackHandoff), registration.ImplementationType);
     }
 
     [Theory]

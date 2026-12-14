@@ -8,6 +8,8 @@
 - `Failed` is reserved for an unambiguous, documented rejection.
 - `Accepted` means TopUpNet accepted a request for later processing; it is not completion.
 - `Unknown` means the payment result is ambiguous. Payment processing must retain its own safe pending behavior until reconciliation or callback resolution.
+- Live biller requests have a 10-second timeout. An unknown result keeps the wallet hold active and is retried after 1 minute, then after 5 minutes and 15 minutes from the preceding retry. After the third retry, the payment stays Unknown and is marked for reconciliation.
+- Retry attempts are persisted in `RETRY_ATTEMPTS` and dispatched by the payment retry worker. The original payment reference is reused for every request so provider-side idempotency can prevent duplicate biller operations.
 
 ## ElectroCo REST/JSON v1
 
@@ -35,7 +37,7 @@ This is the project mock contract, not a claim about an external AquaCo API.
 - HTTP 202 is accepted only when the body has `status=accepted`, the matching client reference, and a non-empty provider reference. It maps to `Accepted`, never `Succeeded`.
 - The exact initial rejection body/code contract was not supplied. Consequently non-202 responses, including rejection-shaped bodies, map to `Unknown` until that mapping is approved.
 - Callback route: `POST /api/biller-callbacks/topupnet`. The verifier signs Unix-seconds timestamp, a period, and the exact raw body with HMAC-SHA256. It requires a lowercase 64-character hex signature, a timestamp within 300 seconds, and a configured secret. The normalized event carries event ID, client/provider references, outcome, error details, and occurrence time.
-- Person 2 authenticates and normalizes callbacks. Person 3 owns deduplication, payment lookup/state changes, wallet effects, notifications, and callback persistence/application. No Person 3 implementation exists in this repository. The default handoff fails closed with HTTP 503 until Person 3 registers an `ITopUpNetCallbackHandoff` implementation. No valid callback is acknowledged and discarded.
+- Callbacks are deduplicated by provider event ID and serialized per payment. A valid success callback completes and captures the active hold; a failure callback fails the payment, releases the hold, and records the refund transition. Duplicate or late callbacks are persisted as ignored and cannot repeat a wallet effect. Applying a callback also cancels outstanding automatic retries.
 
 ## Configuration
 
@@ -74,5 +76,4 @@ TopUpNet also exposes `POST /mock/callbacks/{clientReference}` to resend the sav
 ## Remaining contract decisions
 
 1. Approve TopUpNet's confirmed rejection HTTP status, JSON fields, and error-code mapping.
-2. Person 3 must implement/register `ITopUpNetCallbackHandoff` before valid callbacks can receive `200 OK`.
-3. ElectroCo v2 remains unimplemented. Requirements mention piasters and signed requests but do not define v2 field names, endpoint/version selection, conversion/rounding rules, signing algorithm, canonical signed bytes, or key configuration.
+2. ElectroCo v2 remains unimplemented. Requirements mention piasters and signed requests but do not define v2 field names, endpoint/version selection, conversion/rounding rules, signing algorithm, canonical signed bytes, or key configuration.

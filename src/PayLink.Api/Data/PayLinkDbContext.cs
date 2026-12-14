@@ -80,6 +80,9 @@ public class PayLinkDbContext : DbContext
         // Primary keys
         modelBuilder.Entity<Customer>().HasKey(x => x.UserId);
         modelBuilder.Entity<Customer>()
+            .Property(x => x.MobileNumber)
+            .HasMaxLength(32);
+        modelBuilder.Entity<Customer>()
             .HasIndex(x => x.RegistrationOperationId)
             .IsUnique()
             .HasFilter("[RegistrationOperationId] IS NOT NULL");

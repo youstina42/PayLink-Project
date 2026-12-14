@@ -39,7 +39,7 @@ public static class BillerIntegrationServiceCollectionExtensions
 
         services.AddScoped<IBillerAdapterFactory, BillerAdapterFactory>();
         services.AddScoped<IBillerCallbackProcessor, TopUpNetCallbackProcessor>();
-        services.TryAddScoped<ITopUpNetCallbackHandoff, UnavailableTopUpNetCallbackHandoff>();
+        services.TryAddScoped<ITopUpNetCallbackHandoff, TopUpNetCallbackHandoff>();
 
         return services;
     }

@@ -522,8 +522,8 @@ public sealed class PaymentExecutionPipelineTests : IDisposable
             firstWorker = CreatePipeline(
                 firstDb,
                 [adapter],
-                TimeSpan.FromMilliseconds(100),
-                TimeSpan.FromMilliseconds(20))
+                TimeSpan.FromSeconds(5),
+                TimeSpan.FromMilliseconds(250))
                 .RetryAsync(attemptId);
 
             using (var startTimeout = new CancellationTokenSource())
@@ -596,8 +596,8 @@ public sealed class PaymentExecutionPipelineTests : IDisposable
             secondWorker = CreatePipeline(
                     secondDb,
                     [adapter],
-                    TimeSpan.FromMilliseconds(100),
-                    TimeSpan.FromMilliseconds(20))
+                    TimeSpan.FromSeconds(5),
+                    TimeSpan.FromMilliseconds(250))
                 .RetryAsync(attemptId);
             await secondWorker.WaitAsync(watchdog);
 

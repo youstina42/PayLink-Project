@@ -1,4 +1,6 @@
 using System.Net;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Xml.Linq;
 using PayLink.Api.Modules.BillerIntegration.Application.DTOs;
@@ -12,7 +14,11 @@ public sealed class DockerProviderIntegrationTests
     public async Task ElectroCo_mock_handles_real_http_inquiry_and_payment()
     {
         using var client = CreateClient("PAYLINK_ELECTROCO_URL", "http://localhost:5101");
-        var adapter = new ElectroCoAdapter(client);
+        var adapter = new ElectroCoAdapter(client, new ElectroCoOptions
+        {
+            SigningSecret = Environment.GetEnvironmentVariable("PAYLINK_ELECTROCO_SIGNING_SECRET")
+                ?? "local-electroco-v2-development-secret"
+        });
         var serviceId = Guid.Parse("11111111-1111-1111-1111-111111111111");
 
         var inquiry = await adapter.InquireAsync(new BillerInquiryRequestDto(
@@ -28,6 +34,33 @@ public sealed class DockerProviderIntegrationTests
         Assert.True(inquiry.IsSuccessful);
         Assert.Equal(125.50m, inquiry.AmountDue);
         Assert.Equal(BillerPaymentOutcome.Succeeded, payment.Outcome);
+
+        using var invalidRequest = new HttpRequestMessage(HttpMethod.Post, "/api/v2/inquiries")
+        {
+            Content = new StringContent("{}", Encoding.UTF8, "application/json")
+        };
+        invalidRequest.Headers.Add("X-Signature", new string('0', 64));
+        using var rejected = await client.SendAsync(invalidRequest);
+        Assert.Equal(HttpStatusCode.Unauthorized, rejected.StatusCode);
+
+        using var invalidPayment = new HttpRequestMessage(HttpMethod.Post, "/api/v2/payments")
+        {
+            Content = new StringContent("{}", Encoding.UTF8, "application/json")
+        };
+        invalidPayment.Headers.Add("X-Signature", new string('0', 64));
+        using var rejectedPayment = await client.SendAsync(invalidPayment);
+        Assert.Equal(HttpStatusCode.Unauthorized, rejectedPayment.StatusCode);
+
+        const string mockSecret = "local-electroco-v2-development-secret";
+        var signatureForOriginalBody = Convert.ToHexStringLower(HMACSHA256.HashData(
+            Encoding.UTF8.GetBytes(mockSecret), Encoding.UTF8.GetBytes("{}")));
+        using var modifiedBody = new HttpRequestMessage(HttpMethod.Post, "/api/v2/inquiries")
+        {
+            Content = new StringContent("{ }", Encoding.UTF8, "application/json")
+        };
+        modifiedBody.Headers.Add("X-Signature", signatureForOriginalBody);
+        using var rejectedModifiedBody = await client.SendAsync(modifiedBody);
+        Assert.Equal(HttpStatusCode.Unauthorized, rejectedModifiedBody.StatusCode);
     }
 
     [DockerProviderIntegrationFact]

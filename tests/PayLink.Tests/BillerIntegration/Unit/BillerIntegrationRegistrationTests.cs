@@ -16,6 +16,7 @@ public sealed class BillerIntegrationRegistrationTests
         {
             ["DOTNET_ENVIRONMENT"] = "Development",
             ["BillerIntegration:ElectroCo:BaseUrl"] = "http://electroco-mock:5101",
+            ["BillerIntegration:ElectroCo:SigningSecret"] = "registration-test-electroco-signing-secret-32bytes",
             ["BillerIntegration:AquaCo:BaseUrl"] = "http://aquaco-mock:5102",
             ["BillerIntegration:TopUpNet:BaseUrl"] = "http://topupnet-mock:5103",
             ["BillerIntegration:TopUpNet:CallbackUrl"] = "http://paylink-api:8080/api/biller-callbacks/topupnet",
@@ -44,14 +45,60 @@ public sealed class BillerIntegrationRegistrationTests
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(
             new Dictionary<string, string?> { ["DOTNET_ENVIRONMENT"] = "Development" }).Build();
         var services = new ServiceCollection();
-        services.AddBillerIntegration(configuration);
-        using var provider = services.BuildServiceProvider();
-        using var scope = provider.CreateScope();
-
-        var exception = Assert.Throws<InvalidOperationException>(() =>
-            scope.ServiceProvider.GetRequiredService<IBillerAdapterFactory>());
+        var exception = Assert.Throws<InvalidOperationException>(() => services.AddBillerIntegration(configuration));
 
         Assert.Contains("BillerIntegration:ElectroCo:BaseUrl", exception.Message);
+    }
+
+    [Fact]
+    public void Missing_electroco_signing_secret_throws_clear_configuration_error()
+    {
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["DOTNET_ENVIRONMENT"] = "Development",
+            ["BillerIntegration:ElectroCo:BaseUrl"] = "http://electroco-mock:5101"
+        }).Build();
+
+        var exception = Assert.Throws<InvalidOperationException>(() =>
+            new ServiceCollection().AddBillerIntegration(configuration));
+
+        Assert.Contains("BillerIntegration:ElectroCo:SigningSecret", exception.Message);
+    }
+
+    [Fact]
+    public void Weak_electroco_signing_secret_is_rejected_without_echoing_it()
+    {
+        const string weakSecret = "weak-test-secret";
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["DOTNET_ENVIRONMENT"] = "Development",
+            ["BillerIntegration:ElectroCo:BaseUrl"] = "http://electroco-mock:5101",
+            ["BillerIntegration:ElectroCo:SigningSecret"] = weakSecret
+        }).Build();
+
+        var exception = Assert.Throws<InvalidOperationException>(() =>
+            new ServiceCollection().AddBillerIntegration(configuration));
+
+        Assert.Contains("at least 32 UTF-8 bytes", exception.Message);
+        Assert.DoesNotContain(weakSecret, exception.Message);
+    }
+
+    [Fact]
+    public void Production_rejects_the_documented_development_electroco_secret()
+    {
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["DOTNET_ENVIRONMENT"] = "Production",
+            ["BillerIntegration:TopUpNet:CallbackSecret"] = "test-production-callback-secret",
+            ["BillerIntegration:ElectroCo:BaseUrl"] = "http://electroco.test",
+            ["BillerIntegration:ElectroCo:SigningSecret"] = "local-electroco-v2-development-secret"
+        }).Build();
+
+        var exception = Assert.Throws<InvalidOperationException>(() =>
+            new ServiceCollection().AddBillerIntegration(configuration));
+
+        Assert.Contains("protected ElectroCo signing secret", exception.Message);
+        Assert.DoesNotContain("local-electroco-v2-development-secret", exception.Message);
     }
 
     [Fact]
@@ -61,6 +108,7 @@ public sealed class BillerIntegrationRegistrationTests
         {
             ["DOTNET_ENVIRONMENT"] = "Development",
             ["BillerIntegration:ElectroCo:BaseUrl"] = "http://electroco-mock:5101",
+            ["BillerIntegration:ElectroCo:SigningSecret"] = "registration-test-electroco-signing-secret-32bytes",
             ["BillerIntegration:AquaCo:BaseUrl"] = "http://aquaco-mock:5102",
             ["BillerIntegration:TopUpNet:BaseUrl"] = "http://topupnet-mock:5103",
             ["BillerIntegration:TopUpNet:CallbackUrl"] = "http://paylink-api:8080/api/biller-callbacks/topupnet",

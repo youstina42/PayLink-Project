@@ -19,6 +19,7 @@ public sealed class BillerExtensibilityTests
             {
                 ["DOTNET_ENVIRONMENT"] = "Development",
                 ["BillerIntegration:ElectroCo:BaseUrl"] = "http://electroco.test",
+                ["BillerIntegration:ElectroCo:SigningSecret"] = "northstar-test-electroco-secret-2026",
                 ["BillerIntegration:AquaCo:BaseUrl"] = "http://aquaco.test",
                 ["BillerIntegration:TopUpNet:BaseUrl"] = "http://topupnet.test",
                 ["BillerIntegration:TopUpNet:CallbackUrl"] = "http://paylink.test/callback",

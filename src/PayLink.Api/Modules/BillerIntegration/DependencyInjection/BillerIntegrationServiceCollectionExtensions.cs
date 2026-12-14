@@ -1,6 +1,7 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using System.Text;
 using PayLink.Api.Modules.BillerIntegration.Application.Interfaces;
 using PayLink.Api.Modules.BillerIntegration.Infrastructure.Adapters;
 using PayLink.Api.Modules.BillerIntegration.Infrastructure.Callbacks;
@@ -9,6 +10,8 @@ namespace PayLink.Api.Modules.BillerIntegration.DependencyInjection;
 
 public static class BillerIntegrationServiceCollectionExtensions
 {
+    private const int MinimumElectroCoSigningSecretBytes = 32;
+
     public static IServiceCollection AddBillerIntegration(
         this IServiceCollection services,
         IConfiguration configuration)
@@ -18,9 +21,13 @@ public static class BillerIntegrationServiceCollectionExtensions
 
         ValidateProductionCallbackSecret(configuration);
 
+        var electroCoBaseAddress = ReadBaseAddress(configuration, "ElectroCo");
+        var electroCoSecret = ReadRequired(configuration, "BillerIntegration:ElectroCo:SigningSecret");
+        ValidateElectroCoSigningSecret(configuration, electroCoSecret);
+        services.AddSingleton(new ElectroCoOptions { SigningSecret = electroCoSecret });
         services.AddHttpClient<ElectroCoAdapter>(client =>
         {
-            client.BaseAddress = ReadBaseAddress(configuration, "ElectroCo");
+            client.BaseAddress = electroCoBaseAddress;
         });
         services.AddTransient<IBillerAdapter>(provider =>
             provider.GetRequiredService<ElectroCoAdapter>());
@@ -91,6 +98,26 @@ public static class BillerIntegrationServiceCollectionExtensions
         {
             throw new InvalidOperationException(
                 $"Production requires a non-empty externally configured value for '{key}'.");
+        }
+    }
+
+    private static void ValidateElectroCoSigningSecret(
+        IConfiguration configuration,
+        string secret)
+    {
+        if (Encoding.UTF8.GetByteCount(secret) < MinimumElectroCoSigningSecretBytes)
+        {
+            throw new InvalidOperationException(
+                $"Configuration 'BillerIntegration:ElectroCo:SigningSecret' must contain at least {MinimumElectroCoSigningSecretBytes} UTF-8 bytes.");
+        }
+
+        var environment = configuration["DOTNET_ENVIRONMENT"] ??
+            configuration["ASPNETCORE_ENVIRONMENT"] ?? "Production";
+        if (string.Equals(environment, "Production", StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(secret, "local-electroco-v2-development-secret", StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException(
+                "Production requires a protected ElectroCo signing secret; the documented development secret is not allowed.");
         }
     }
 }

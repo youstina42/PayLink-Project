@@ -13,12 +13,22 @@ internal sealed record FundsHoldFixture(Guid Id);
 
 internal static class AccountsAndWalletTestData
 {
-    public static async Task<CustomerFixture> CreateCustomerAsync(PayLinkDbContext dbContext)
+    public static Task<CustomerFixture> CreateCustomerAsync(PayLinkDbContext dbContext) =>
+        CreateCustomerAsync(dbContext, customerTableHasMobileNumber: true);
+
+    public static Task<CustomerFixture> CreateCustomerForPreMobileNumberSchemaAsync(
+        PayLinkDbContext dbContext) =>
+        CreateCustomerAsync(dbContext, customerTableHasMobileNumber: false);
+
+    private static async Task<CustomerFixture> CreateCustomerAsync(
+        PayLinkDbContext dbContext,
+        bool customerTableHasMobileNumber)
     {
         var userId = Guid.NewGuid();
         var accountId = Guid.NewGuid();
         var walletId = Guid.NewGuid();
         var now = DateTime.UtcNow;
+        const string verificationLevel = "Basic";
 
         dbContext.Users.Add(new User
         {
@@ -28,12 +38,22 @@ internal static class AccountsAndWalletTestData
             PasswordHash = "test-hash",
             CreatedAt = now
         });
-        dbContext.Customers.Add(new Customer
+        if (customerTableHasMobileNumber)
         {
-            UserId = userId,
-            VerificationLevel = "Basic",
-            RegisteredAt = now
-        });
+            dbContext.Customers.Add(new Customer
+            {
+                UserId = userId,
+                VerificationLevel = verificationLevel,
+                RegisteredAt = now
+            });
+        }
+        else
+        {
+            await dbContext.SaveChangesAsync();
+            await dbContext.Database.ExecuteSqlInterpolatedAsync(
+                $"INSERT INTO [CUSTOMERS] ([UserId], [VerificationLevel], [RegisteredAt]) VALUES ({userId}, {verificationLevel}, {now})");
+        }
+
         dbContext.Accounts.Add(new Account
         {
             Id = accountId,
@@ -52,7 +72,7 @@ internal static class AccountsAndWalletTestData
             dbContext.LimitRules.Add(new LimitRule
             {
                 Id = Guid.NewGuid(),
-                VerificationLevel = "Basic",
+                VerificationLevel = verificationLevel,
                 MinPayment = 5m,
                 MaxPayment = 10000m,
                 DailyLimit = 5000m

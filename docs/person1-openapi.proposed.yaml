@@ -3,7 +3,7 @@ info:
   title: PayLink Person 1 API mappings
   version: 1.0.0
   description: >-
-    Contract for the 19 Accounts and Wallet and Fees and Commissions endpoint
+    Contract for the 20 Accounts and Wallet and Fees and Commissions endpoint
     mappings implemented in module presentation code. These mappings are not
     registered by the production Program.cs. A production authentication
     provider, middleware, and endpoint registration remain required. No
@@ -45,6 +45,7 @@ paths:
               password: example-only-password
               currency: EGP
               registrationOperationId: 00000000-0000-0000-0000-000000000001
+              mobileNumber: '+201000000001'
       responses:
         '201':
           description: Customer, account, and wallet created.
@@ -67,7 +68,7 @@ paths:
       x-authentication-required: true
       x-required-role: Authenticated customer owner or persisted Admin, Support, or SupportEmployee
       summary: Get customer account information
-      description: Returns account information after authenticated actor and ownership/privileged-role checks.
+      description: Returns account information after authenticated actor and ownership/privileged-role checks. Note that CustomerInformationApiResponse does not currently expose mobileNumber (known read-contract gap).
       parameters:
         - $ref: '#/components/parameters/CustomerId'
       responses:
@@ -77,6 +78,39 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/CustomerInformationApiResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/ServerError'
+
+  /api/accounts/customers/{customerId}/mobile-number:
+    put:
+      tags: [Accounts]
+      operationId: UpdateCustomerMobileNumber
+      x-production-registered: false
+      x-authentication-required: true
+      x-required-role: Customer (own customerId only, with persisted-role validation)
+      summary: Update the authenticated customer's mobile number
+      description: Updates the customer's SMS destination in E.164 format and records a CustomerMobileNumberUpdated audit entry. Customers can update only their own mobile number.
+      parameters:
+        - $ref: '#/components/parameters/CustomerId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateCustomerMobileNumberApiRequest'
+            example:
+              mobileNumber: '+201122334455'
+      responses:
+        '204':
+          description: Mobile number updated.
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -815,7 +849,7 @@ components:
           nullable: true
     RegisterCustomerApiRequest:
       type: object
-      required: [name, password, currency, registrationOperationId]
+      required: [name, password, currency, registrationOperationId, mobileNumber]
       properties:
         name:
           type: string
@@ -831,6 +865,18 @@ components:
         registrationOperationId:
           type: string
           format: uuid
+        mobileNumber:
+          type: string
+          pattern: '^\+[1-9][0-9]{7,14}$'
+          maxLength: 32
+    UpdateCustomerMobileNumberApiRequest:
+      type: object
+      required: [mobileNumber]
+      properties:
+        mobileNumber:
+          type: string
+          pattern: '^\+[1-9][0-9]{7,14}$'
+          maxLength: 32
     ReasonApiRequest:
       type: object
       required: [reason]

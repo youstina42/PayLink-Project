@@ -59,8 +59,19 @@ The design source files are stored in [`docs/design/`](docs/design/). Diagrams a
 | Domain class diagram | [`ClassDiagram.md`](docs/design/ClassDiagram.md) |
 | ER diagram | [`ER_Diagram.md`](docs/design/ER_Diagram.md) |
 | Pay a bill sequence diagram | [`SequenceDiagram/PayBill.md`](docs/design/SequenceDiagram/PayBill.md) |
-| Refund a failed payment sequence diagram | docs/design/SequenceDiagram/Refund_Sequence_Diagram.md |
-| Payment state diagram | docs/design/Payment_State_Diagram |
+| Refund a failed payment sequence diagram | [`Refund_Sequence_Diagram.md`](docs/design/SequenceDiagram/Refund_Sequence_Diagram.md) |
+| Payment state diagram | [`Payment_State_Diagram.md`](docs/design/Payment_State_Diagram.md) |
+
+## Payment and API Documentation
+
+- [Payment processing, lifecycle, and fraud checks](docs/payment-processing.md)
+- [Payment-related API routes and OpenAPI scope](docs/payment-api-reference.md)
+- [Accounts, Wallet, Fees, and Commissions API mappings](docs/person1-api.md)
+- [Payment idempotency behavior](docs/payment-idempotency.md)
+
+The payment service currently has no payment-creation HTTP route. The API
+reference distinguishes routes mapped by the application host from module
+mappings that are not registered there.
 
 
 ## Technology Stack

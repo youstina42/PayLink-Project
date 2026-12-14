@@ -6,6 +6,7 @@ using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using PayLink.Api.Data;
 using PayLink.Api.Modules.AccountsAndWallet.Application.Interfaces;
 using PayLink.Api.Modules.AccountsAndWallet.Application.Services;
@@ -15,6 +16,8 @@ using PayLink.Api.Modules.FeesAndCommissions.Application.Interfaces;
 using PayLink.Api.Modules.FeesAndCommissions.Application.Services;
 using PayLink.Api.Modules.FeesAndCommissions.Domain;
 using PayLink.Api.Modules.FeesAndCommissions.Infrastructure.Persistence;
+using PayLink.Api.Modules.Notifications.Application.Interfaces;
+using PayLink.Api.Modules.Notifications.Application.Services;
 using PayLink.Api.Modules.Payments.Application.Configuration;
 using PayLink.Api.Modules.Payments.Application.DTOs;
 using PayLink.Api.Modules.Payments.Application.Interfaces;
@@ -426,7 +429,11 @@ public sealed class ProductionPaymentPipelineSqlServerIntegrationTests
         services.AddScoped<IFraudCheck, VelocityFraudCheck>();
         services.AddScoped<IFraudCheckChain, FraudCheckChain>();
 
+        // Notifications (Person 4) - real service without external senders (matches PaymentExecutionPipelineTests)
+        services.AddScoped<INotificationService, NotificationService>();
+
         // Payment Processing Pipeline (Person 3)
+        services.AddLogging();
         services.Configure<PaymentsOptions>(_ => { });
         services.AddSingleton(billerAdapter);
         services.AddScoped<IBillerAdapterRegistry, BillerAdapterRegistry>();

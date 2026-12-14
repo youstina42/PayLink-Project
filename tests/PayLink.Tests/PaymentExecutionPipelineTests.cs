@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Globalization;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
@@ -502,34 +503,162 @@ public sealed class PaymentExecutionPipelineTests : IDisposable
             "test",
             async (_, cancellationToken) =>
             {
-                Interlocked.Increment(ref sends);
-                requestStarted.TrySetResult();
-                await releaseRequest.Task.WaitAsync(cancellationToken);
+                if (Interlocked.Increment(ref sends) == 1)
+                {
+                    requestStarted.TrySetResult();
+                    await releaseRequest.Task.WaitAsync(cancellationToken);
+                }
+
                 return BillerDispatchResult.Unknown("BILLER_TIMEOUT", "No response.");
             });
 
         await using var firstDb = NewContext();
         await using var secondDb = NewContext();
-        var firstWorker = CreatePipeline(
-            firstDb,
-            [adapter],
-            TimeSpan.FromMilliseconds(100),
-            TimeSpan.FromMilliseconds(20))
-            .RetryAsync(attemptId);
-        await requestStarted.Task.WaitAsync(TimeSpan.FromSeconds(2));
-        await Task.Delay(TimeSpan.FromMilliseconds(160));
+        Task? firstWorker = null;
+        Task? secondWorker = null;
+        var watchdog = TimeSpan.FromSeconds(10);
+        try
+        {
+            firstWorker = CreatePipeline(
+                firstDb,
+                [adapter],
+                TimeSpan.FromMilliseconds(100),
+                TimeSpan.FromMilliseconds(20))
+                .RetryAsync(attemptId);
 
-        await CreatePipeline(
-            secondDb,
-            [adapter],
-            TimeSpan.FromMilliseconds(100),
-            TimeSpan.FromMilliseconds(20))
-            .RetryAsync(attemptId);
+            using (var startTimeout = new CancellationTokenSource())
+            {
+                var timeoutTask = Task.Delay(watchdog, startTimeout.Token);
+                var startedOrFinished = await Task.WhenAny(requestStarted.Task, firstWorker, timeoutTask);
+                startTimeout.Cancel();
+
+                if (startedOrFinished == firstWorker)
+                {
+                    await firstWorker;
+                    throw new InvalidOperationException(
+                        "The retry worker completed before the biller request started.");
+                }
+
+                if (startedOrFinished != requestStarted.Task)
+                {
+                    throw new TimeoutException(
+                        "The biller request did not start before the test watchdog elapsed.");
+                }
+            }
+
+            var initialClaimValue = await ReadRetryClaimValueAsync(attemptId, CancellationToken.None);
+            Assert.True(
+                TryParseRetryClaim(initialClaimValue, out var claimToken, out var initialExpiryTicks),
+                "The retry claim must be persisted while the biller request is blocked.");
+
+            using (var renewalTimeout = new CancellationTokenSource(watchdog))
+            {
+                var renewed = false;
+                try
+                {
+                    while (!renewalTimeout.IsCancellationRequested)
+                    {
+                        if (firstWorker.IsCompleted)
+                        {
+                            await firstWorker;
+                            throw new InvalidOperationException(
+                                "The retry worker completed before its active claim was renewed.");
+                        }
+
+                        var currentClaimValue = await ReadRetryClaimValueAsync(
+                            attemptId,
+                            renewalTimeout.Token);
+                        if (TryParseRetryClaim(
+                                currentClaimValue,
+                                out var currentToken,
+                                out var currentExpiryTicks))
+                        {
+                            Assert.Equal(claimToken, currentToken);
+                            if (currentExpiryTicks > initialExpiryTicks)
+                            {
+                                renewed = true;
+                                break;
+                            }
+                        }
+
+                        await Task.Delay(TimeSpan.FromMilliseconds(10), renewalTimeout.Token);
+                    }
+                }
+                catch (OperationCanceledException) when (renewalTimeout.IsCancellationRequested)
+                {
+                }
+
+                Assert.True(
+                    renewed,
+                    "The persisted retry claim expiry did not advance while the biller request was blocked.");
+            }
+
+            secondWorker = CreatePipeline(
+                    secondDb,
+                    [adapter],
+                    TimeSpan.FromMilliseconds(100),
+                    TimeSpan.FromMilliseconds(20))
+                .RetryAsync(attemptId);
+            await secondWorker.WaitAsync(watchdog);
+
+            Assert.Equal(1, Volatile.Read(ref sends));
+        }
+        finally
+        {
+            releaseRequest.TrySetResult();
+            if (secondWorker is not null)
+            {
+                await secondWorker.WaitAsync(watchdog);
+            }
+
+            if (firstWorker is not null)
+            {
+                await firstWorker.WaitAsync(watchdog);
+            }
+        }
 
         Assert.Equal(1, Volatile.Read(ref sends));
-        releaseRequest.TrySetResult();
-        await firstWorker.WaitAsync(TimeSpan.FromSeconds(2));
-        Assert.Equal(1, Volatile.Read(ref sends));
+
+        async Task<string?> ReadRetryClaimValueAsync(
+            Guid retryId,
+            CancellationToken cancellationToken)
+        {
+            await using var context = NewContext();
+            return await context.RetryAttempts
+                .AsNoTracking()
+                .Where(attempt => attempt.Id == retryId)
+                .Select(attempt => attempt.Result)
+                .SingleAsync(cancellationToken);
+        }
+
+        static bool TryParseRetryClaim(
+            string? value,
+            out string token,
+            out long expiryTicks)
+        {
+            token = string.Empty;
+            expiryTicks = 0;
+            if (value is null)
+            {
+                return false;
+            }
+
+            var parts = value.Split(':');
+            if (parts.Length != 3 ||
+                !string.Equals(parts[0], "CLAIMED", StringComparison.Ordinal) ||
+                string.IsNullOrEmpty(parts[1]) ||
+                !long.TryParse(
+                    parts[2],
+                    NumberStyles.None,
+                    CultureInfo.InvariantCulture,
+                    out expiryTicks))
+            {
+                return false;
+            }
+
+            token = parts[1];
+            return true;
+        }
     }
 
     [Theory]

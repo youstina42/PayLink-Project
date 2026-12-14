@@ -47,6 +47,7 @@ services:
       ASPNETCORE_ENVIRONMENT: ${ASPNETCORE_ENVIRONMENT:?Set ASPNETCORE_ENVIRONMENT to Development or Production}
       ConnectionStrings__DefaultConnection: "Server=db,1433;Database=PayLinkDB;User Id=sa;Password=${MSSQL_SA_PASSWORD:?Please set MSSQL_SA_PASSWORD in .env};TrustServerCertificate=True"
       BillerIntegration__ElectroCo__BaseUrl: "http://electroco-mock:5101"
+      BillerIntegration__ElectroCo__SigningSecret: ${ELECTROCO_SIGNING_SECRET:?Set ELECTROCO_SIGNING_SECRET}
       BillerIntegration__AquaCo__BaseUrl: "http://aquaco-mock:5102"
       BillerIntegration__TopUpNet__BaseUrl: "http://topupnet-mock:5103"
       BillerIntegration__TopUpNet__CallbackUrl: "${TOPUPNET_MOCK_CALLBACK_URL:-http://paylink-api:8080/api/biller-callbacks/topupnet}"
@@ -80,6 +81,7 @@ services:
     environment:
       MOCK_SCENARIO: ${ELECTROCO_MOCK_SCENARIO:-success}
       MOCK_DELAY_MS: ${ELECTROCO_MOCK_DELAY_MS:-0}
+      SIGNING_SECRET: ${ELECTROCO_SIGNING_SECRET:?Set ELECTROCO_SIGNING_SECRET}
 
   aquaco-mock:
     build:

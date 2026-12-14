@@ -4,20 +4,20 @@
 stateDiagram-v2
     direction LR
 
-    [*] --> Initiated: confirm payment (new idempotency key)
+    [*] --> Initiated: new payment and idempotency key persisted
 
-    Initiated --> FundsHeld: fraud and limits pass,<br/>available balance covers total,<br/>hold(total) succeeds
-    Initiated --> Rejected: fraud / limit check fails,<br/>biller unavailable or insufficient balance
+    Initiated --> FundsHeld: fraud and pre-hold validation pass;<br/>wallet holds amount plus fee
+    Initiated --> Rejected: fraud or pre-hold validation fails;<br/>or wallet cannot hold funds
 
-    FundsHeld --> SentToBiller: dispatch to biller adapter<br/>(live or asynchronous) or add to NetCo batch
+    FundsHeld --> SentToBiller: dispatch request is prepared<br/>and submitted to adapter
 
-    SentToBiller --> Completed: biller confirms immediately,<br/>success callback, batch result CSV success,<br/>or retry / settlement confirms success
-    SentToBiller --> Failed: biller refuses, failed callback,<br/>batch result CSV failure,<br/>or retry / reconciliation reports failure
-    SentToBiller --> Unknown: no response within 10s timeout<br/>(funds remain held)
+    SentToBiller --> Completed: biller confirms (direct response<br/>or callback); hold captured
+    SentToBiller --> Failed: biller definitively refuses
+    SentToBiller --> Unknown: timeout, cancellation, exception,<br/>missing or ambiguous result
 
-    Unknown --> Unknown: retry finds no answer<br/>(1, 5 and 15 minutes)
-    Unknown --> Completed: retry or settlement file<br/>confirms the biller received payment
-    Unknown --> Failed: retry or settlement file<br/>confirms the biller refused payment
+    Unknown --> Unknown: retry remains inconclusive;<br/>hold remains active
+    Unknown --> Completed: callback or retry confirms success;<br/>hold captured
+    Unknown --> Failed: callback or retry confirms failure
 
     Failed --> Refunded: release(hold) returns the total<br/>to the available balance<br/>with a ledger entry
 
@@ -27,14 +27,17 @@ stateDiagram-v2
 
     note right of Initiated
       A repeated request with the same
-      idempotency key does not create
-      a new payment or a second hold.
+      key and same request fingerprint
+      replays the stored result. A reused
+      key with different request data conflicts.
     end note
 
     note right of Unknown
       Uncertain payments are never refunded
-      automatically: the hold stays until
-      success or failure is confirmed.
+      automatically. Retries are scheduled
+      after 1, 5, and 15 minutes. The third
+      unresolved retry flags reconciliation;
+      no reconciliation module is implemented.
     end note
 
     note right of Refunded
@@ -43,21 +46,44 @@ stateDiagram-v2
       conflicting callbacks are logged and
       ignored; no money moves twice.
     end note
+
+    note right of SentToBiller
+      TopUpNet's accepted response remains
+      in SentToBiller without a state transition
+      until its signed callback.
+      NetCo batch and settlement-file results
+      are not implemented.
+    end note
 ```
 
-## Basis
+`Failed` is an intermediate state: once a definitive failure is known, the
+wallet hold is released and the payment transitions to `Refunded`. `Rejected`
+is final and represents a pre-hold rejection.
 
-The states and guards come from the payment life cycle in `docs/requirements.md` (US-07, US-19–US-21, US-23–US-34), the `PaymentState` enum and `Payment` operations in `docs/design/ClassDiagram.md`, and the `PAYMENTS.state` values in `docs/design/ER_Diagram.md`.
+## State meanings
 
 | State | Meaning | Wallet effect |
 |---|---|---|
-| `Initiated` | Payment created with a unique reference; checks in progress. | None |
-| `FundsHeld` | Checks passed; the total is reserved before the biller is called. | Total moved from available to held |
-| `SentToBiller` | Sent to the adapter or included in the NetCo batch; awaiting a result. | Total stays held |
-| `Unknown` | No answer within the 10-second timeout; re-queried on a schedule. | Total stays held |
-| `Failed` | Biller refused or settlement proved no payment was received. | Hold is released back to available |
-| `Refunded` | Final state after the failed payment's hold has been released. | Hold released; ledger entry recorded |
+| `Initiated` | New payment and idempotency record persisted; fraud checks and pre-hold processing run. | None |
+| `FundsHeld` | Validation passed and the payment total is reserved. | Total moved from available to held |
+| `SentToBiller` | Request submitted or accepted for deferred processing. | Total stays held |
+| `Unknown` | Result is uncertain; a retry is scheduled or reconciliation is awaited. | Total stays held |
+| `Failed` | A definitive biller failure has been recorded, before release is finalized. | Hold is to be released |
+| `Refunded` | Failed-payment hold was released; final state. | Hold released; ledger entry recorded |
 | `Completed` | Final state after a confirmed payment. | Hold captured as a final charge |
-| `Rejected` | Final state for invalid, blocked, unaffordable or unavailable requests. | No hold was created |
+| `Rejected` | Final pre-hold rejection (fraud, pre-hold validation, or insufficient funds). | No hold was created |
 
-> A refund of a **completed** payment is a separate flow (US-08/US-09, FR-27): a `RefundRequest` is pending until support approves it, and the wallet is credited then. It does not change `PaymentState`; the `Refunded` state above applies only to payments that failed.
+## Transition and implementation notes
+
+- The transition guards are implemented in
+  [PaymentStateBehaviors.cs](../../src/PayLink.Api/Modules/Payments/Domain/PaymentStateBehaviors.cs);
+  invalid transitions raise `InvalidPaymentStateTransitionException`.
+- The fraud chain runs **blocked account → velocity → daily limit** and halts
+  on the first failure. See [payment-processing.md](../payment-processing.md)
+  for its checks and exact rejection codes.
+- `Unknown` is resolved by a later TopUpNet callback or biller retry in the
+  current code. There is no implemented settlement-file/reconciliation
+  transition source.
+- A refund of a **completed** payment is a separate Accounts and Wallet request
+  and approval workflow. It does not change `PaymentState`; `Refunded` here is
+  only the terminal result of releasing a failed payment's hold.

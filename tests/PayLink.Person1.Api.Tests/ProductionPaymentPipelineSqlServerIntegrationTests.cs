@@ -388,6 +388,7 @@ public sealed class ProductionPaymentPipelineSqlServerIntegrationTests
         DiagnosticRecorder diagnostics)
     {
         var services = new ServiceCollection();
+        services.AddLogging();
 
         services.AddScoped<ScopedRequestLabel>();
         services.AddScoped(provider =>
@@ -422,6 +423,7 @@ public sealed class ProductionPaymentPipelineSqlServerIntegrationTests
         services.AddScoped<IFeeCalculationStrategy, PercentageFeeStrategy>();
         services.AddScoped<IFeeCalculationStrategy, TieredFeeStrategy>();
         services.AddScoped<IFeeCalculationStrategy, PromotionalFeeStrategy>();
+        services.AddScoped<INotificationService, NotificationService>();
 
         // Fraud Check Chain (Person 3)
         services.AddScoped<IFraudCheck, BlockedAccountFraudCheck>();

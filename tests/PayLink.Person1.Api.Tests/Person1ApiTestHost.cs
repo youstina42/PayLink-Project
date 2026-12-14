@@ -91,6 +91,7 @@ internal sealed class Person1ApiTestHost : IAsyncDisposable
         var databaseName = $"Person1Api-{Guid.NewGuid():N}";
         builder.WebHost.UseKestrel().UseUrls("http://127.0.0.1:0");
         var capturedLogs = new CapturingLoggerProvider();
+        builder.Logging.ClearProviders();
         builder.Logging.AddProvider(capturedLogs);
         builder.Services.AddDbContext<PayLinkDbContext>(options =>
             options.UseInMemoryDatabase(databaseName));

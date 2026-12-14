@@ -3,13 +3,12 @@
 ## Scope
 
 `PaymentProcessingService` owns idempotent payment creation for the Payments
-module. It validates the request, normalises the idempotency key, computes a
-deterministic request fingerprint, persists the `Payment` and `IdempotencyKey`,
-and invokes `IPaymentExecutionPipeline` exactly once for a new payment.
-
-It does **not** calculate fees, hold funds, call billers, run fraud checks or
-manage payment state transitions; those belong to the execution pipeline and the
-later US tasks. No database schema change is required for this slice.
+module. It validates the request, normalises the idempotency key, resolves the
+effective biller inputs, computes a deterministic request fingerprint, and
+persists the `Payment` and `IdempotencyKey`. For a new request it runs the fraud
+chain before invoking `IPaymentExecutionPipeline` exactly once. Fee calculation,
+funds holds, biller dispatch, and subsequent state transitions belong to the
+execution pipeline. No database schema change is required for this slice.
 
 ## Behaviour
 
@@ -117,11 +116,13 @@ These limitations do not affect the idempotency guarantees covered by the approv
 unit and SQL Server tests: one payment per key, one pipeline execution per new
 payment, and no cross-customer exposure.
 
-## Future API mapping
+## HTTP API status
 
-`PaymentIdempotencyConflictException` maps to HTTP **409 Conflict** when the
-payment endpoint is added (Task 8). No endpoint or mapping is introduced in this
-slice.
+There is currently no HTTP payment-creation endpoint or HTTP exception mapping.
+`PaymentIdempotencyConflictException` is an application exception; mapping it to
+HTTP **409 Conflict** is a future API decision, not an implemented response.
+`CreatePaymentRequest` and `PaymentResult` are internal application DTOs. See
+[payment-api-reference.md](./payment-api-reference.md) for the route inventory.
 
 ## SQL Server integration tests
 

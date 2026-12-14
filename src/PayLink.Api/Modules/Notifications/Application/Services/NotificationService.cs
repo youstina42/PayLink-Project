@@ -1,5 +1,5 @@
-
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 using PayLink.Api.Data;
 using PayLink.Api.Modules.Notifications.Application.DTOs;
 using PayLink.Api.Modules.Notifications.Application.Interfaces;
@@ -13,13 +13,19 @@ public sealed class NotificationService : INotificationService
 
     private readonly PayLinkDbContext _dbContext;
     private readonly IEnumerable<INotificationSender> _senders;
+    private readonly INotificationQueue? _queue;
+    private readonly ILogger<NotificationService> _logger;
 
     public NotificationService(
         PayLinkDbContext dbContext,
-        IEnumerable<INotificationSender> senders)
+        IEnumerable<INotificationSender> senders,
+        INotificationQueue? queue = null,
+        ILogger<NotificationService>? logger = null)
     {
         _dbContext = dbContext;
         _senders = senders;
+        _queue = queue;
+        _logger = logger ?? Microsoft.Extensions.Logging.Abstractions.NullLogger<NotificationService>.Instance;
     }
 
     public async Task<NotificationResponse> CreateAsync(
@@ -50,6 +56,7 @@ public sealed class NotificationService : INotificationService
             Id = Guid.NewGuid(),
             PaymentId = request.PaymentId,
             CustomerId = request.CustomerId,
+            ChannelCode = (int)request.Channel,
             Channel = request.Channel.ToString(),
             Recipient = request.Recipient,
             TemplateKey = request.TemplateKey,
@@ -61,10 +68,71 @@ public sealed class NotificationService : INotificationService
         };
 
         _dbContext.Notifications.Add(notification);
-
         await _dbContext.SaveChangesAsync(cancellationToken);
 
+        // SQL is the durable source of truth. RabbitMQ is a wake-up queue.
+        // If RabbitMQ is unavailable, the background worker still finds this row.
+        if (_queue is not null)
+        {
+            try
+            {
+                await _queue.PublishAsync(notification.Id, cancellationToken);
+            }
+            catch (OperationCanceledException)
+                when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception exception)
+            {
+                _logger.LogWarning(exception,
+                    "Could not publish notification {NotificationId} to RabbitMQ; database polling will retry it.",
+                    notification.Id);
+            }
+        }
+
         return ToResponse(notification);
+    }
+
+    public async Task<NotificationResponse> CreateForCustomerAsync(
+        Guid authenticatedCustomerId,
+        CreateNotificationRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        if (authenticatedCustomerId == Guid.Empty ||
+            request.CustomerId != authenticatedCustomerId)
+        {
+            throw new UnauthorizedAccessException(
+                "Customers can only create notifications for their own account.");
+        }
+
+        var customer = await _dbContext.Customers
+            .AsNoTracking()
+            .SingleOrDefaultAsync(
+                item => item.UserId == authenticatedCustomerId,
+                cancellationToken);
+
+        var allowedRecipient = customer is null
+            ? null
+            : request.Channel switch
+            {
+                NotificationChannel.SMS => customer.MobileNumber,
+                NotificationChannel.EMAIL => customer.EmailAddress,
+                NotificationChannel.PUSH => authenticatedCustomerId.ToString("D"),
+                _ => null
+            };
+
+        if (string.IsNullOrWhiteSpace(allowedRecipient) ||
+            !string.Equals(
+                allowedRecipient,
+                request.Recipient,
+                StringComparison.OrdinalIgnoreCase))
+        {
+            throw new ArgumentException(
+                "The recipient must match the customer's registered contact for this channel.");
+        }
+
+        return await CreateAsync(request, cancellationToken);
     }
 
     public async Task<NotificationResponse?> GetByIdAsync(
@@ -73,9 +141,7 @@ public sealed class NotificationService : INotificationService
     {
         var notification = await _dbContext.Notifications
             .AsNoTracking()
-            .FirstOrDefaultAsync(
-                n => n.Id == id,
-                cancellationToken);
+            .FirstOrDefaultAsync(n => n.Id == id, cancellationToken);
 
         return notification == null ? null : ToResponse(notification);
     }
@@ -113,16 +179,13 @@ public sealed class NotificationService : INotificationService
             try
             {
                 if (!Enum.TryParse<NotificationChannel>(
-                    notification.Channel,
-                    true,
-                    out var channel))
+                    notification.Channel, true, out var channel))
                 {
                     throw new InvalidOperationException(
                         "Unsupported notification channel.");
                 }
 
-                var sender = _senders.FirstOrDefault(
-                    s => s.Channel == channel);
+                var sender = _senders.FirstOrDefault(s => s.Channel == channel);
 
                 if (sender == null)
                     throw new InvalidOperationException(
@@ -154,8 +217,7 @@ public sealed class NotificationService : INotificationService
                     notification.RetryCount++;
 
                     var delayMinutes = Math.Pow(
-                        2,
-                        notification.RetryCount - 1);
+                        2, notification.RetryCount - 1);
 
                     notification.NextAttemptAt =
                         DateTime.UtcNow.AddMinutes(delayMinutes);

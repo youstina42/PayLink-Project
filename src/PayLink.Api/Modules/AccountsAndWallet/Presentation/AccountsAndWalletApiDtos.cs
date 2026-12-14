@@ -25,6 +25,11 @@ public sealed record RegisterCustomerApiRequest
     [RegularExpression(@"^\+[1-9][0-9]{7,14}$")]
     [MaxLength(32)]
     public required string MobileNumber { get; init; }
+
+    /// <summary>Optional email address used for payment notifications.</summary>
+    [EmailAddress]
+    [MaxLength(320)]
+    public string? EmailAddress { get; init; }
 }
 
 /// <summary>Request body for updating the authenticated customer's mobile number.</summary>
@@ -35,6 +40,15 @@ public sealed record UpdateCustomerMobileNumberApiRequest
     [RegularExpression(@"^\+[1-9][0-9]{7,14}$")]
     [MaxLength(32)]
     public required string MobileNumber { get; init; }
+}
+
+/// <summary>Request body for updating or clearing the authenticated customer's email address.</summary>
+public sealed record UpdateCustomerEmailAddressApiRequest
+{
+    /// <summary>Email address used for automatic payment notifications; null or empty clears it.</summary>
+    [EmailAddress]
+    [MaxLength(320)]
+    public string? EmailAddress { get; init; }
 }
 
 /// <summary>Request body containing an audit reason.</summary>

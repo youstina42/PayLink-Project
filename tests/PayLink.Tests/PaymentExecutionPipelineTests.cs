@@ -137,6 +137,55 @@ public sealed class PaymentExecutionPipelineTests : IDisposable
     }
 
     [Fact]
+    public async Task HardCase5_Sms_provider_outage_does_not_interrupt_payment_completion()
+    {
+        await using (var setup = NewContext())
+        {
+            var customer = await setup.Customers
+                .SingleAsync(item => item.UserId == _customer.UserId);
+            customer.MobileNumber = "+201000000001";
+            await setup.SaveChangesAsync();
+        }
+
+        CreatePaymentOutcome outcome;
+        await using (var db = NewContext())
+        {
+            outcome = await ProcessAsync(
+                db, new SimulatedBillerAdapter(), 100m, "sms-outage-key");
+        }
+
+        Assert.Equal("Completed", outcome.Payment.State);
+
+        await using var verify = NewContext();
+        var observer = new PaymentNotificationObserver(
+            verify,
+            new NoOpNotificationQueue(),
+            NullLogger<PaymentNotificationObserver>.Instance);
+        await observer.ProcessPendingEventsAsync();
+
+        var smsSender = new FailingSmsSender();
+        var service = new NotificationService(
+            verify,
+            [smsSender, new RecordingPushSender()],
+            logger: NullLogger<NotificationService>.Instance);
+        await service.ProcessPendingAsync();
+
+        var payment = await verify.Payments
+            .AsNoTracking()
+            .SingleAsync(item => item.Id == outcome.Payment.PaymentId);
+        Assert.Equal("Completed", payment.State);
+
+        var smsNotification = await verify.Notifications
+            .AsNoTracking()
+            .SingleAsync(item =>
+                item.PaymentId == payment.Id &&
+                item.Channel == NotificationChannel.SMS.ToString());
+        Assert.Equal(1, smsNotification.RetryCount);
+        Assert.Equal("PENDING", smsNotification.Status);
+        Assert.Equal(1, smsSender.Attempts);
+    }
+
+    [Fact]
     public async Task Replaying_the_same_request_does_not_hold_or_capture_twice()
     {
         await using var db = NewContext();
@@ -314,9 +363,19 @@ public sealed class PaymentExecutionPipelineTests : IDisposable
             item => item.PaymentId == outcome.Payment.PaymentId && item.Type == "RELEASE"));
         Assert.Equal(0, await verify.LedgerEntries.CountAsync(
             item => item.PaymentId == outcome.Payment.PaymentId && item.Type == "CAPTURE"));
+        Assert.Empty(await verify.Notifications
+            .Where(item => item.PaymentId == outcome.Payment.PaymentId)
+            .ToListAsync());
+
+        var observer = new PaymentNotificationObserver(
+            verify,
+            new NoOpNotificationQueue(),
+            NullLogger<PaymentNotificationObserver>.Instance);
+        await observer.ProcessPendingEventsAsync();
 
         var notification = await verify.Notifications.AsNoTracking()
-            .SingleAsync(item => item.PaymentId == outcome.Payment.PaymentId);
+            .SingleAsync(item => item.PaymentId == outcome.Payment.PaymentId &&
+                                 item.Channel == "SMS");
         Assert.Equal("SMS", notification.Channel);
         Assert.Equal("+201000000001", notification.Recipient);
         Assert.Contains(
@@ -334,7 +393,8 @@ public sealed class PaymentExecutionPipelineTests : IDisposable
             StringComparison.Ordinal);
 
         var delivered = await verify.Notifications.AsNoTracking()
-            .SingleAsync(item => item.PaymentId == outcome.Payment.PaymentId);
+            .SingleAsync(item => item.PaymentId == outcome.Payment.PaymentId &&
+                                 item.Channel == "SMS");
         Assert.Equal("DELIVERED", delivered.Status);
     }
 
@@ -1150,7 +1210,6 @@ public sealed class PaymentExecutionPipelineTests : IDisposable
             _paymentActorContext,
             TimeProvider.System,
             Options.Create(paymentsOptions ?? new PaymentsOptions()),
-            new NotificationService(db, Array.Empty<INotificationSender>()),
             NullLogger<PaymentExecutionPipeline>.Instance,
             _scopeProvider.GetRequiredService<IServiceScopeFactory>(),
             retryClaimLease ?? TimeSpan.FromMinutes(2),
@@ -1440,5 +1499,44 @@ public sealed class PaymentExecutionPipelineTests : IDisposable
             Messages.Add((recipient, message));
             return Task.CompletedTask;
         }
+    }
+
+    private sealed class FailingSmsSender : INotificationSender
+    {
+        public NotificationChannel Channel => NotificationChannel.SMS;
+        public int Attempts { get; private set; }
+
+        public Task SendAsync(
+            string recipient,
+            string message,
+            CancellationToken cancellationToken = default)
+        {
+            Attempts++;
+            throw new InvalidOperationException("SMS provider is unavailable.");
+        }
+    }
+
+    private sealed class RecordingPushSender : INotificationSender
+    {
+        public NotificationChannel Channel => NotificationChannel.PUSH;
+
+        public Task SendAsync(
+            string recipient,
+            string message,
+            CancellationToken cancellationToken = default) =>
+            Task.CompletedTask;
+    }
+
+    private sealed class NoOpNotificationQueue : INotificationQueue
+    {
+        public Task PublishAsync(
+            Guid notificationId,
+            CancellationToken cancellationToken = default) =>
+            Task.CompletedTask;
+
+        public Task ConsumeAsync(
+            Func<Guid, Task> handler,
+            CancellationToken cancellationToken = default) =>
+            Task.CompletedTask;
     }
 }

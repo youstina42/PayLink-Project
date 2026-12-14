@@ -43,6 +43,31 @@ public sealed class AccountsAndWalletServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task Registration_persists_an_optional_email_address()
+    {
+        var result = await _service.RegisterCustomerAsync(
+            RegistrationRequest() with
+            {
+                EmailAddress = "  mona@example.test  "
+            });
+
+        var customer = await _dbContext.Customers
+            .SingleAsync(item => item.UserId == result.CustomerId);
+        Assert.Equal("mona@example.test", customer.EmailAddress);
+    }
+
+    [Fact]
+    public async Task Registration_rejects_an_invalid_email_address()
+    {
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            _service.RegisterCustomerAsync(
+                RegistrationRequest() with
+                {
+                    EmailAddress = "not-an-email"
+                }));
+    }
+
+    [Fact]
     public async Task Registration_rejects_invalid_details()
     {
         await Assert.ThrowsAsync<ArgumentException>(() =>
@@ -113,6 +138,28 @@ public sealed class AccountsAndWalletServiceTests : IDisposable
                      entry.Action == "CustomerMobileNumberUpdated" &&
                      entry.OldValue is null &&
                      entry.NewValue is null);
+    }
+
+    [Fact]
+    public async Task Customer_can_update_or_clear_their_email_address()
+    {
+        var customer = await CreateCustomerAsync();
+
+        await _service.UpdateCustomerEmailAddressAsync(
+            new UpdateCustomerEmailAddressRequest(
+                customer.UserId,
+                "mona@example.test"));
+
+        var updated = await _dbContext.Customers
+            .SingleAsync(item => item.UserId == customer.UserId);
+        Assert.Equal("mona@example.test", updated.EmailAddress);
+
+        await _service.UpdateCustomerEmailAddressAsync(
+            new UpdateCustomerEmailAddressRequest(customer.UserId, null));
+
+        var cleared = await _dbContext.Customers
+            .SingleAsync(item => item.UserId == customer.UserId);
+        Assert.Null(cleared.EmailAddress);
     }
 
     [Fact]

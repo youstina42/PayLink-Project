@@ -121,7 +121,8 @@ public static class AccountsAndWalletEndpoints
                                 request.Password,
                                 request.Currency,
                                 request.RegistrationOperationId,
-                                request.MobileNumber),
+                                request.MobileNumber,
+                                request.EmailAddress),
                             cancellationToken),
                         result => TypedResults.Created(
                             $"/api/accounts/customers/{result.CustomerId}",
@@ -210,6 +211,49 @@ public static class AccountsAndWalletEndpoints
             .WithName("UpdateCustomerMobileNumber")
             .WithSummary("Update the authenticated customer's mobile number")
             .WithDescription("Updates the customer's SMS destination. Customers can update only their own number.")
+            .Produces(StatusCodes.Status204NoContent)
+            .ProducesProblem(StatusCodes.Status400BadRequest)
+            .ProducesProblem(StatusCodes.Status401Unauthorized)
+            .ProducesProblem(StatusCodes.Status403Forbidden)
+            .ProducesProblem(StatusCodes.Status404NotFound)
+            .ProducesProblem(StatusCodes.Status500InternalServerError);
+
+        app.MapPut("/api/accounts/customers/{customerId:guid}/email-address",
+                async Task<IResult> (
+                    Guid customerId,
+                    UpdateCustomerEmailAddressApiRequest request,
+                    IAccountsAndWalletService service,
+                    HttpContext context,
+                    ILoggerFactory loggerFactory,
+                    CancellationToken cancellationToken) =>
+                {
+                    if (request is null)
+                    {
+                        return AccountsAndWalletApiErrors.BadRequest(
+                            context,
+                            "A request body is required.");
+                    }
+
+                    return await AccountsAndWalletApiErrors.ExecuteAsync(
+                        async () =>
+                        {
+                            await service.UpdateCustomerEmailAddressAsync(
+                                new UpdateCustomerEmailAddressRequest(
+                                    customerId,
+                                    request.EmailAddress),
+                                cancellationToken);
+                            return true;
+                        },
+                        _ => TypedResults.NoContent(),
+                        context,
+                        loggerFactory.CreateLogger(nameof(AccountsAndWalletEndpoints)),
+                        cancellationToken);
+                })
+            .RequireAuthorization(policy =>
+                policy.RequireRole(CustomerRole))
+            .ValidateRequest<UpdateCustomerEmailAddressApiRequest>()
+            .WithName("UpdateCustomerEmailAddress")
+            .WithSummary("Update or clear the authenticated customer's email address")
             .Produces(StatusCodes.Status204NoContent)
             .ProducesProblem(StatusCodes.Status400BadRequest)
             .ProducesProblem(StatusCodes.Status401Unauthorized)

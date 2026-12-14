@@ -83,6 +83,9 @@ public class PayLinkDbContext : DbContext
             .Property(x => x.MobileNumber)
             .HasMaxLength(32);
         modelBuilder.Entity<Customer>()
+            .Property(x => x.EmailAddress)
+            .HasMaxLength(320);
+        modelBuilder.Entity<Customer>()
             .HasIndex(x => x.RegistrationOperationId)
             .IsUnique()
             .HasFilter("[RegistrationOperationId] IS NOT NULL");
@@ -350,6 +353,17 @@ public class PayLinkDbContext : DbContext
             .WithMany()
             .HasForeignKey(x => x.CustomerId);
 
+        modelBuilder.Entity<Notification>()
+            .HasOne<PaymentHistoryEvent>()
+            .WithMany()
+            .HasForeignKey(x => x.PaymentHistoryEventId)
+            .IsRequired(false);
+
+        modelBuilder.Entity<Notification>()
+            .HasIndex(x => new { x.PaymentHistoryEventId, x.ChannelCode })
+            .IsUnique()
+            .HasFilter("[PaymentHistoryEventId] IS NOT NULL");
+
         // Audit log
         modelBuilder.Entity<AuditLogEntry>()
             .HasOne<User>()
@@ -388,7 +402,11 @@ public class PayLinkDbContext : DbContext
         {
             foreach (var property in entity.GetProperties())
             {
-                if (property.ClrType == typeof(decimal))
+                var propertyType =
+                    Nullable.GetUnderlyingType(property.ClrType) ??
+                    property.ClrType;
+
+                if (propertyType == typeof(decimal))
                 {
                     property.SetPrecision(18);
                     property.SetScale(2);

@@ -1,10 +1,14 @@
 
 using Microsoft.EntityFrameworkCore;
+using PayLink.Api.Modules.Authentication.Application;
+using PayLink.Api.Modules.Authentication.Infrastructure;
+using PayLink.Api.Modules.Authentication.Presentation;
 using PayLink.Api.Data;
 using PayLink.Api.Modules.AccountsAndWallet.Application.Interfaces;
 using PayLink.Api.Modules.AccountsAndWallet.Application.Services;
 using PayLink.Api.Modules.AccountsAndWallet.Infrastructure.Persistence;
 using PayLink.Api.Modules.AccountsAndWallet.Infrastructure.Security;
+using PayLink.Api.Modules.AccountsAndWallet.Presentation;
 using PayLink.Api.Modules.FeesAndCommissions.Application.Interfaces;
 using PayLink.Api.Modules.FeesAndCommissions.Application.Services;
 using PayLink.Api.Modules.FeesAndCommissions.Domain;
@@ -14,7 +18,7 @@ using PayLink.Api.Modules.Notifications.Application.Interfaces;
 using PayLink.Api.Modules.Notifications.Application.Services;
 using PayLink.Api.Modules.Notifications.Infrastructure.Providers;
 using PayLink.Api.Modules.Notifications.Infrastructure.Background;
-using PayLink.Api.Modules.Notifications.Application.DTOs;
+using PayLink.Api.Modules.Notifications.Presentation;
 using PayLink.Api.Modules.BillerCatalog.DependencyInjection;
 using PayLink.Api.Modules.BillerCatalog.Presentation;
 using PayLink.Api.Modules.BillerIntegration.DependencyInjection;
@@ -27,11 +31,21 @@ using PayLink.Api.Modules.Payments.Infrastructure.Billers;
 using PayLink.Api.Modules.Payments.Infrastructure.Background;
 using PayLink.Api.Modules.Payments.Infrastructure.Security;
 
+using PayLink.Api.Modules.Notifications.Infrastructure.Messaging;
+using PayLink.Api.Modules.Reconciliation.Application.Interfaces;
+using PayLink.Api.Modules.Reconciliation.Application.Services;
+using PayLink.Api.Modules.Reconciliation.Presentation;
+
 var builder = WebApplication.CreateBuilder(args);
 var connectionString = DatabaseConnectionStringConfiguration.GetRequiredConnectionString(builder.Configuration);
+var jwtOptions = builder.Configuration
+    .GetSection(JwtTokenOptions.SectionName)
+    .Get<JwtTokenOptions>() ?? new JwtTokenOptions();
 
 builder.Services.AddDbContext<PayLinkDbContext>(options =>
     options.UseSqlServer(connectionString));
+builder.Services.AddPayLinkJwtAuthentication(jwtOptions);
+builder.Services.AddScoped<JwtTokenService>();
 
 builder.Services.AddBillerCatalog();
 builder.Services.AddBillerIntegration(builder.Configuration);
@@ -51,6 +65,8 @@ builder.Services.AddScoped<IFeesAndCommissionsService, FeesAndCommissionsService
 
 // Notifications
 builder.Services.AddScoped<INotificationService, NotificationService>();
+builder.Services.AddSingleton<INotificationQueue, RabbitMqNotificationQueue>();
+builder.Services.AddScoped<PaymentNotificationObserver>();
 builder.Services.AddScoped<INotificationSender, SmsNotificationSender>();
 builder.Services.AddScoped<INotificationSender, EmailNotificationSender>();
 builder.Services.AddScoped<INotificationSender, PushNotificationSender>();
@@ -60,6 +76,9 @@ builder.Services.AddScoped<IFeeCalculationStrategy, FixedFeeStrategy>();
 builder.Services.AddScoped<IFeeCalculationStrategy, PercentageFeeStrategy>();
 builder.Services.AddScoped<IFeeCalculationStrategy, TieredFeeStrategy>();
 builder.Services.AddScoped<IFeeCalculationStrategy, PromotionalFeeStrategy>();
+
+// Reconciliation
+builder.Services.AddScoped<IReconciliationService, ReconciliationService>();
 
 // Payment fraud checks (Chain of Responsibility). Order is enforced by FraudCheckChain.
 builder.Services.AddScoped<IFraudCheck, BlockedAccountFraudCheck>();
@@ -106,6 +125,9 @@ if (app.Environment.IsDevelopment())
     app.MapOpenApi();
 }
 
+app.UseAuthentication();
+app.UseAuthorization();
+
 app.MapGet("/health", async (PayLinkDbContext dbContext) =>
 {
     try
@@ -119,62 +141,10 @@ app.MapGet("/health", async (PayLinkDbContext dbContext) =>
     }
 });
 
-// Create notification
-app.MapPost("/api/notifications",
-    async (
-        CreateNotificationRequest request,
-        INotificationService service,
-        CancellationToken cancellationToken) =>
-    {
-        try
-        {
-            var result = await service.CreateAsync(
-                request,
-                cancellationToken);
-
-            return Results.Created(
-                $"/api/notifications/{result.Id}",
-                result);
-        }
-        catch (ArgumentException exception)
-        {
-            return Results.BadRequest(new { error = exception.Message });
-        }
-        catch (InvalidOperationException exception)
-        {
-            return Results.BadRequest(new { error = exception.Message });
-        }
-    });
-
-// Get notification by ID
-app.MapGet("/api/notifications/{id:guid}",
-    async (
-        Guid id,
-        INotificationService service,
-        CancellationToken cancellationToken) =>
-    {
-        var result = await service.GetByIdAsync(
-            id,
-            cancellationToken);
-
-        return result == null
-            ? Results.NotFound()
-            : Results.Ok(result);
-    });
-
-// Get customer notifications
-app.MapGet("/api/notifications/customer/{customerId:guid}",
-    async (
-        Guid customerId,
-        INotificationService service,
-        CancellationToken cancellationToken) =>
-    {
-        var result = await service.GetByCustomerAsync(
-            customerId,
-            cancellationToken);
-
-        return Results.Ok(result);
-    });
+app.MapNotificationsEndpoints();
+app.MapAuthenticationEndpoints();
+app.MapReconciliationEndpoints();
+app.MapAccountsAndWalletEndpoints();
 
 app.MapBillerCatalogEndpoints();
 app.MapBillerIntegrationCallbacks();

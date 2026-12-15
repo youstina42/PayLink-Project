@@ -55,9 +55,9 @@ public sealed class JwtTokenService
             cancellationToken);
 
         if (user is null ||
-            _passwordHasher.VerifyHashedPassword(
-                user, user.PasswordHash, request.Password) ==
-            PasswordVerificationResult.Failed)
+            string.Equals(user.Role, "System", StringComparison.OrdinalIgnoreCase) ||
+            string.IsNullOrWhiteSpace(user.PasswordHash) ||
+            !VerifyPassword(user, request.Password))
         {
             return null;
         }
@@ -88,5 +88,20 @@ public sealed class JwtTokenService
             user.Id,
             user.Role,
             expiresAt.UtcDateTime);
+    }
+
+    private bool VerifyPassword(User user, string password)
+    {
+        try
+        {
+            return _passwordHasher.VerifyHashedPassword(
+                user,
+                user.PasswordHash,
+                password) != PasswordVerificationResult.Failed;
+        }
+        catch (FormatException)
+        {
+            return false;
+        }
     }
 }

@@ -30,7 +30,8 @@ public sealed record BillerDispatchRequest(
     decimal Amount,
     decimal Total,
     string Currency,
-    IReadOnlyDictionary<string, string> Inputs);
+    IReadOnlyDictionary<string, string> Inputs,
+    string? ProviderReference = null);
 
 /// <summary>
 /// The normalized biller response. Adapters translate protocol-specific replies
@@ -43,6 +44,26 @@ public sealed record BillerDispatchResult(
     string? Message,
     string? RawResponse)
 {
+    public bool IsDefinitiveFailure
+    {
+        get
+        {
+            if (Status != BillerDispatchStatus.Failed || string.IsNullOrWhiteSpace(ErrorCode))
+            {
+                return false;
+            }
+
+            var normalizedStatusText = $"{ErrorCode} {Message}"
+                .Replace("_", string.Empty, StringComparison.Ordinal)
+                .Replace("-", string.Empty, StringComparison.Ordinal)
+                .Replace(" ", string.Empty, StringComparison.Ordinal)
+                .ToUpperInvariant();
+
+            return !normalizedStatusText.Contains("NOTFOUND", StringComparison.Ordinal) &&
+                   !normalizedStatusText.Contains("404", StringComparison.Ordinal);
+        }
+    }
+
     public static BillerDispatchResult Succeeded(string? providerReference, string? message = null) =>
         new(BillerDispatchStatus.Succeeded, providerReference, null, message, message);
 
@@ -52,6 +73,6 @@ public sealed record BillerDispatchResult(
     public static BillerDispatchResult Unknown(string errorCode, string message) =>
         new(BillerDispatchStatus.Unknown, null, errorCode, message, null);
 
-    public static BillerDispatchResult Pending(string? message = null) =>
-        new(BillerDispatchStatus.Pending, null, null, message, message);
+    public static BillerDispatchResult Pending(string? message = null, string? providerReference = null) =>
+        new(BillerDispatchStatus.Pending, providerReference, null, message, message);
 }

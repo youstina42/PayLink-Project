@@ -114,6 +114,61 @@ public sealed class ElectroCoAdapter(HttpClient httpClient, ElectroCoOptions opt
         }
     }
 
+    public async Task<BillerPaymentResultDto> QueryPaymentStatusAsync(
+        BillerPaymentStatusRequestDto request,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        var payload = new PaymentStatusRequest(request.ClientReference, request.ProviderReference);
+        using var timeoutSource = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeoutSource.CancelAfter(PaymentTimeout);
+
+        try
+        {
+            using var response = await SendSignedAsync("/api/v2/payments/status", payload, timeoutSource.Token);
+            var result = await response.Content.ReadFromJsonAsync<PaymentResponse>(JsonOptions, timeoutSource.Token);
+            if (result is null)
+                return PaymentUnknown("INVALID_RESPONSE", "ElectroCo returned an empty status response.");
+
+            if (!response.IsSuccessStatusCode)
+                return PaymentUnknown("AMBIGUOUS_RESPONSE", "ElectroCo payment status could not be confirmed.");
+
+            if (result.PaymentStatus == "SUCCEEDED")
+                return new BillerPaymentResultDto(BillerPaymentOutcome.Succeeded,
+                    result.ProviderTransactionId ?? request.ProviderReference, null, null);
+
+            if (result.PaymentStatus is "PENDING" or "PROCESSING")
+                return new BillerPaymentResultDto(BillerPaymentOutcome.Accepted,
+                    result.ProviderTransactionId ?? request.ProviderReference,
+                    result.ErrorCode,
+                    result.ErrorMessage ?? "ElectroCo payment is still pending.");
+
+            if (result.PaymentStatus == "FAILED" && result.ErrorCode is not null &&
+                ConfirmedRejectionCodes.Contains(result.ErrorCode))
+                return new BillerPaymentResultDto(BillerPaymentOutcome.Failed, null,
+                    result.ErrorCode, result.ErrorMessage);
+
+            return PaymentUnknown(result.ErrorCode ?? "AMBIGUOUS_RESPONSE",
+                result.ErrorMessage ?? "ElectroCo payment status could not be confirmed.");
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (OperationCanceledException)
+        {
+            return PaymentUnknown("TIMEOUT", "ElectroCo payment status query timed out.");
+        }
+        catch (HttpRequestException)
+        {
+            return PaymentUnknown("CONNECTION_FAILURE", "ElectroCo payment status could not be confirmed.");
+        }
+        catch (JsonException)
+        {
+            return PaymentUnknown("INVALID_RESPONSE", "ElectroCo returned an invalid status response.");
+        }
+    }
+
     private async Task<HttpResponseMessage> SendSignedAsync<T>(string path, T payload, CancellationToken cancellationToken)
     {
         var body = JsonSerializer.SerializeToUtf8Bytes(payload, JsonOptions);
@@ -175,6 +230,10 @@ public sealed class ElectroCoAdapter(HttpClient httpClient, ElectroCoOptions opt
         [property: JsonPropertyName("serviceIdentifier")] string ServiceIdentifier,
         [property: JsonPropertyName("amountInPiasters")] long AmountInPiasters,
         [property: JsonPropertyName("currencyCode")] string CurrencyCode);
+
+    private sealed record PaymentStatusRequest(
+        [property: JsonPropertyName("clientReference")] string ClientReference,
+        [property: JsonPropertyName("providerReference")] string? ProviderReference);
 
     private sealed record InquiryResponse(string? InquiryStatus, string? ProviderReference,
         long AmountDueInPiasters, string? CurrencyCode, string? ErrorCode, string? ErrorMessage);

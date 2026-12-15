@@ -72,7 +72,7 @@ public sealed class ProductionFinancialLifecycleSqlServerIntegrationTests
         var adapter = new SequencedBillerAdapter(
             DefaultAdapterKey,
             BillerDispatchResult.Unknown("BILLER_TIMEOUT", "Initial dispatch timed out."),
-            BillerDispatchResult.Succeeded("PROV-RETRY-OK-01", "Confirmed on first retry."));
+            queryResults: [BillerDispatchResult.Succeeded("PROV-RETRY-OK-01", "Confirmed on first retry.")]);
 
         var actor = new SwitchableActorContext(customer.UserId, "Customer");
         await using var provider = BuildProductionServiceProvider(
@@ -143,7 +143,8 @@ public sealed class ProductionFinancialLifecycleSqlServerIntegrationTests
         Assert.True(replayOutcome.IsReplay);
         Assert.Equal(initialOutcome.Payment.PaymentId, replayOutcome.Payment.PaymentId);
         Assert.Equal(PaymentStates.Completed, replayOutcome.Payment.State);
-        Assert.Equal(2, adapter.InvocationCount);
+        Assert.Equal(1, adapter.SendCount);
+        Assert.Equal(1, adapter.QueryCount);
 
         // Verify final persisted state through a fresh DbContext.
         await using var verify = database.CreateContext();
@@ -235,7 +236,7 @@ public sealed class ProductionFinancialLifecycleSqlServerIntegrationTests
         var adapter = new SequencedBillerAdapter(
             DefaultAdapterKey,
             BillerDispatchResult.Unknown("BILLER_TIMEOUT", "Initial request timed out."),
-            BillerDispatchResult.Failed("BILLER_REFUSED", "Confirmed refusal on retry."));
+            queryResults: [BillerDispatchResult.Failed("BILLER_REFUSED", "Confirmed refusal on retry.")]);
 
         var actor = new SwitchableActorContext(customer.UserId, "Customer");
         await using var provider = BuildProductionServiceProvider(database, actor, adapter, clock);
@@ -276,6 +277,8 @@ public sealed class ProductionFinancialLifecycleSqlServerIntegrationTests
         }
 
         await using var verify = database.CreateContext();
+        Assert.Equal(1, adapter.SendCount);
+        Assert.Equal(1, adapter.QueryCount);
         var payment = await verify.Payments.AsNoTracking()
             .SingleAsync(item => item.Id == initialOutcome.Payment.PaymentId, cancellation.Token);
         Assert.Equal(PaymentStates.Refunded, payment.State);
@@ -391,18 +394,44 @@ public sealed class ProductionFinancialLifecycleSqlServerIntegrationTests
 
         await Task.WhenAll(tasks).WaitAsync(TestTimeout, cancellation.Token);
 
+        // Deliver a conflicting opposite-outcome callback after terminal settlement.
+        var conflictingOutcome = callbackOutcome == NormalizedBillerCallbackOutcome.Succeeded
+            ? NormalizedBillerCallbackOutcome.Failed
+            : NormalizedBillerCallbackOutcome.Succeeded;
+        var conflictingCallback = CreateTopUpNetCallback(
+            $"evt-conflict-{Guid.NewGuid():N}",
+            clientReference,
+            conflictingOutcome,
+            clock.GetUtcNow());
+        await using (var conflictScope = provider.CreateAsyncScope())
+        {
+            var handoff = conflictScope.ServiceProvider.GetRequiredService<ITopUpNetCallbackHandoff>();
+            await handoff.HandoffAsync(conflictingCallback, cancellation.Token);
+        }
+
         await using var verify = database.CreateContext();
         var payment = await verify.Payments.AsNoTracking()
             .SingleAsync(item => item.Id == initialOutcome.Payment.PaymentId, cancellation.Token);
         var hold = await verify.FundsHolds.AsNoTracking()
             .SingleAsync(item => item.PaymentId == payment.Id, cancellation.Token);
 
+        var expectedAppliedOutcome = callbackOutcome == NormalizedBillerCallbackOutcome.Succeeded
+            ? "APPLIED_SUCCESS"
+            : "APPLIED_FAILURE";
         var callbackRows = await verify.Callbacks.AsNoTracking()
             .Where(item => item.PaymentId == payment.Id)
             .ToListAsync(cancellation.Token);
-        Assert.Equal(2, callbackRows.Count);
-        Assert.Single(callbackRows, item => item.Outcome.StartsWith("APPLIED_", StringComparison.Ordinal));
-        Assert.Single(callbackRows, item => item.Outcome == "IGNORED_TERMINAL");
+        Assert.Equal(3, callbackRows.Count);
+        Assert.Equal(3, callbackRows.Select(item => item.ProviderEventId).Distinct(StringComparer.Ordinal).Count());
+        Assert.Single(callbackRows, item => item.Outcome == expectedAppliedOutcome);
+        Assert.Single(callbackRows, item => item.Outcome == "IGNORED_DUPLICATE_TERMINAL");
+        Assert.Single(callbackRows, item =>
+            item.ProviderEventId == conflictingCallback.EventId &&
+            item.Outcome == "CONFLICT_TERMINAL");
+        Assert.Equal(1, await verify.AuditLogEntries.AsNoTracking()
+            .CountAsync(item => item.EntityType == "Payment" &&
+                                item.EntityId == payment.Id &&
+                                item.Action == "CallbackOutcomeConflict", cancellation.Token));
 
         var customerEntries = await verify.LedgerEntries.AsNoTracking()
             .Where(item => item.WalletId == customer.WalletId)
@@ -968,12 +997,32 @@ public sealed class ProductionFinancialLifecycleSqlServerIntegrationTests
         Assert.Single(holdAudits, item => item.Action == "FundsHeld" && item.ActorType == "SYSTEM");
         Assert.Single(holdAudits, item => item.Action == "FundsReleased" && item.ActorType == "SYSTEM");
 
-        // Failure SMS notification queued atomically within PR #29's FailAndRefundAsync transaction.
-        var notification = await verify.Notifications.AsNoTracking()
-            .SingleAsync(item => item.PaymentId == payment.Id, cancellation.Token);
-        Assert.Equal("SMS", notification.Channel);
-        Assert.Equal("+201077778888", notification.Recipient);
-        Assert.Equal("PENDING", notification.Status);
+        // Exercise the real PaymentNotificationObserver (Observer pattern) before verifying notifications.
+        await using (var observerScope = provider.CreateAsyncScope())
+        {
+            var observer = observerScope.ServiceProvider.GetRequiredService<PaymentNotificationObserver>();
+            await observer.ProcessPendingEventsAsync(cancellation.Token);
+            // Second pass verifies observer idempotency (no duplicate notifications for the same history event).
+            await observer.ProcessPendingEventsAsync(cancellation.Token);
+        }
+
+        var notifications = await verify.Notifications.AsNoTracking()
+            .Where(item => item.PaymentId == payment.Id)
+            .ToListAsync(cancellation.Token);
+        Assert.Equal(2, notifications.Count);
+
+        var smsNotification = Assert.Single(notifications, item => item.Channel == "SMS");
+        Assert.Equal("+201077778888", smsNotification.Recipient);
+        Assert.Equal("PaymentFailedWithReason", smsNotification.TemplateKey);
+        Assert.Equal(failedHistory.Id, smsNotification.PaymentHistoryEventId);
+        Assert.Equal("PENDING", smsNotification.Status);
+        Assert.Contains("Biller refused the direct payment amount.", smsNotification.Message, StringComparison.Ordinal);
+
+        var pushNotification = Assert.Single(notifications, item => item.Channel == "PUSH");
+        Assert.Equal(customer.UserId.ToString("D"), pushNotification.Recipient);
+        Assert.Equal("PaymentFailedWithReason", pushNotification.TemplateKey);
+        Assert.Equal(failedHistory.Id, pushNotification.PaymentHistoryEventId);
+        Assert.Equal("PENDING", pushNotification.Status);
     }
 
     // -------------------------------------------------------------------------
@@ -1116,8 +1165,10 @@ public sealed class ProductionFinancialLifecycleSqlServerIntegrationTests
         services.AddScoped<IFraudCheck, VelocityFraudCheck>();
         services.AddScoped<IFraudCheckChain, FraudCheckChain>();
 
-        // Notifications (Person 4) - real service without external senders
+        // Notifications (Person 4) - real service & observer without external RabbitMQ broker
+        services.AddSingleton<INotificationQueue, NoOpNotificationQueue>();
         services.AddScoped<INotificationService, NotificationService>();
+        services.AddScoped<PaymentNotificationObserver>();
 
         // Payment Processing Pipeline & Callback Handoff (Person 2/3)
         services.AddLogging();
@@ -1383,12 +1434,16 @@ public sealed class ProductionFinancialLifecycleSqlServerIntegrationTests
 
     private sealed class SequencedBillerAdapter(
         string adapterKey,
-        params BillerDispatchResult[] results) : IBillerAdapter
+        BillerDispatchResult sendResult,
+        params BillerDispatchResult[] queryResults) : IBillerAdapter
     {
-        private readonly ConcurrentQueue<BillerDispatchResult> _queue = new(results);
-        private int _invocationCount;
+        private readonly ConcurrentQueue<BillerDispatchResult> _queryResults = new(queryResults);
+        private int _sendCount;
+        private int _queryCount;
 
-        public int InvocationCount => Volatile.Read(ref _invocationCount);
+        public int SendCount => Volatile.Read(ref _sendCount);
+        public int QueryCount => Volatile.Read(ref _queryCount);
+        public int InvocationCount => SendCount + QueryCount;
 
         public bool CanHandle(string candidateKey) =>
             string.Equals(candidateKey, adapterKey, StringComparison.OrdinalIgnoreCase);
@@ -1399,14 +1454,23 @@ public sealed class ProductionFinancialLifecycleSqlServerIntegrationTests
         {
             ArgumentNullException.ThrowIfNull(request);
             cancellationToken.ThrowIfCancellationRequested();
-            Interlocked.Increment(ref _invocationCount);
+            Interlocked.Increment(ref _sendCount);
+            return Task.FromResult(sendResult);
+        }
 
-            if (_queue.TryDequeue(out var next))
-            {
-                return Task.FromResult(next);
-            }
+        public Task<BillerDispatchResult> QueryStatusAsync(
+            BillerDispatchRequest request,
+            CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(request);
+            cancellationToken.ThrowIfCancellationRequested();
+            Interlocked.Increment(ref _queryCount);
 
-            throw new InvalidOperationException("No scripted biller dispatch result remained.");
+            return Task.FromResult(_queryResults.TryDequeue(out var result)
+                ? result
+                : BillerDispatchResult.Unknown(
+                    "STATUS_QUERY_NOT_CONFIGURED",
+                    "No status-query result was scripted."));
         }
     }
 
@@ -1430,6 +1494,26 @@ public sealed class ProductionFinancialLifecycleSqlServerIntegrationTests
                 $"PROV-{request.Reference}",
                 "Deterministic biller confirmed the payment."));
         }
+
+        public Task<BillerDispatchResult> QueryStatusAsync(
+            BillerDispatchRequest request,
+            CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(request);
+            cancellationToken.ThrowIfCancellationRequested();
+            return Task.FromResult(BillerDispatchResult.Succeeded(
+                $"PROV-{request.Reference}",
+                "Deterministic biller confirmed the payment."));
+        }
+    }
+
+    private sealed class NoOpNotificationQueue : INotificationQueue
+    {
+        public Task PublishAsync(Guid notificationId, CancellationToken cancellationToken = default) =>
+            Task.CompletedTask;
+
+        public Task ConsumeAsync(Func<Guid, Task> handler, CancellationToken cancellationToken = default) =>
+            Task.CompletedTask;
     }
 
     private sealed class AsyncStartGate(int participants, TimeSpan timeout)

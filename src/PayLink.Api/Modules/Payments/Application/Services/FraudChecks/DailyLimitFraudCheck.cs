@@ -52,14 +52,17 @@ public sealed class DailyLimitFraudCheck : IFraudCheck
         var dayStartUtc = context.OccurredAtUtc.Date;
         var dayEndUtc = dayStartUtc.AddDays(1);
 
-        // Mirror the existing Accounts & Wallet daily-limit rule: exclude Rejected
-        // payments and exclude the current payment to avoid double counting.
+        // Consistent with AccountsAndWalletService: in-flight (Initiated, FundsHeld,
+        // SentToBiller), Unknown, and Completed payments consume/reserve daily limit
+        // capacity; Rejected, Failed, and Refunded payments do not. Exclude current payment.
         var dailyTotal = await _dbContext.Payments
             .AsNoTracking()
             .Where(item => item.CustomerId == context.CustomerId &&
                            item.CreatedAt >= dayStartUtc &&
                            item.CreatedAt < dayEndUtc &&
                            item.State != PaymentStates.Rejected &&
+                           item.State != PaymentStates.Failed &&
+                           item.State != PaymentStates.Refunded &&
                            item.Id != context.PaymentId)
             .SumAsync(item => (decimal?)item.Amount, cancellationToken) ?? 0m;
 

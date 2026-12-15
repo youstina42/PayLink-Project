@@ -626,6 +626,130 @@ public sealed class BillerCatalogEndpointsTests
         Assert.Equal("This service is currently inactive.", inactiveServiceBody.RootElement.GetProperty("message").GetString());
     }
 
+    [Fact]
+    public async Task Admin_catalog_mutations_require_persisted_admin_role_and_write_audit_logs()
+    {
+        await using var host = await BillerCatalogTestHost.CreateAsync();
+        var createPayload = new
+        {
+            code = "SEC-BILLER",
+            name = "Secured Biller",
+            serviceType = "Electricity",
+            protocol = "REST",
+            status = "Inactive",
+            adapterKey = " ElectroCo ",
+            services = new[]
+            {
+                new { name = "Electricity Bill", minAmount = 5m, maxAmount = 5000m }
+            }
+        };
+
+        using var anonymousPost = await host.AnonymousClient.PostAsJsonAsync("/api/billers", createPayload);
+        Assert.Equal(HttpStatusCode.Unauthorized, anonymousPost.StatusCode);
+
+        using var customerPost = await host.CustomerClient.PostAsJsonAsync("/api/billers", createPayload);
+        Assert.Equal(HttpStatusCode.Forbidden, customerPost.StatusCode);
+
+        using var supportPost = await host.SupportClient.PostAsJsonAsync("/api/billers", createPayload);
+        Assert.Equal(HttpStatusCode.Forbidden, supportPost.StatusCode);
+
+        using var forgedClient = host.CreateClientWithToken(host.CreateJwt(host.CustomerUserId, "Admin"));
+        using var forgedPost = await forgedClient.PostAsJsonAsync("/api/billers", createPayload);
+        Assert.Equal(HttpStatusCode.Forbidden, forgedPost.StatusCode);
+
+        using var adminPost = await host.Client.PostAsJsonAsync("/api/billers", createPayload);
+        using var createdBody = await ReadJsonAsync(adminPost);
+        Assert.Equal(HttpStatusCode.Created, adminPost.StatusCode);
+        Assert.Equal("Inactive", createdBody.RootElement.GetProperty("status").GetString());
+        Assert.Equal("electroco", createdBody.RootElement.GetProperty("adapterKey").GetString());
+
+        var billerId = Guid.Parse(createdBody.RootElement.GetProperty("id").GetString()!);
+        using var patchResponse = await host.Client.PatchAsJsonAsync(
+            $"/api/billers/{billerId}",
+            new { status = "Active" });
+        Assert.Equal(HttpStatusCode.OK, patchResponse.StatusCode);
+
+        await using var dbContext = host.CreateDbContext();
+        var audits = await dbContext.AuditLogEntries
+            .AsNoTracking()
+            .Where(entry => entry.EntityId == billerId)
+            .OrderBy(entry => entry.At)
+            .ToListAsync();
+        Assert.Equal(2, audits.Count);
+        Assert.All(audits, entry => Assert.Equal(host.AdminUserId, entry.ActorUserId));
+        Assert.Contains(audits, entry => entry.Action == "BillerCreated" && entry.OldValue is null && entry.NewValue is not null);
+        Assert.Contains(audits, entry => entry.Action == "BillerStatusChanged" && entry.OldValue is not null && entry.NewValue is not null);
+    }
+
+    [Fact]
+    public async Task Admin_billers_endpoint_requires_admin_and_lists_active_and_disabled_billers()
+    {
+        await using var host = await BillerCatalogTestHost.CreateAsync();
+        await host.AddBillerAsync("Active Biller", "Active");
+        await host.AddBillerAsync("Disabled Biller", "Inactive");
+
+        using var anonymous = await host.AnonymousClient.GetAsync("/api/admin/billers");
+        Assert.Equal(HttpStatusCode.Unauthorized, anonymous.StatusCode);
+
+        using var customer = await host.CustomerClient.GetAsync("/api/admin/billers");
+        Assert.Equal(HttpStatusCode.Forbidden, customer.StatusCode);
+
+        using var support = await host.SupportClient.GetAsync("/api/admin/billers");
+        Assert.Equal(HttpStatusCode.Forbidden, support.StatusCode);
+
+        using var allResponse = await host.Client.GetAsync("/api/admin/billers");
+        using var allBody = await ReadJsonAsync(allResponse);
+        Assert.Equal(HttpStatusCode.OK, allResponse.StatusCode);
+        Assert.Equal(
+            ["Active Biller", "Disabled Biller"],
+            allBody.RootElement.EnumerateArray()
+                .Select(item => item.GetProperty("name").GetString()));
+
+        using var inactiveOnlyResponse = await host.Client.GetAsync("/api/admin/billers?status=Inactive");
+        using var inactiveOnlyBody = await ReadJsonAsync(inactiveOnlyResponse);
+        Assert.Equal(HttpStatusCode.OK, inactiveOnlyResponse.StatusCode);
+        Assert.Equal(
+            ["Disabled Biller"],
+            inactiveOnlyBody.RootElement.EnumerateArray()
+                .Select(item => item.GetProperty("name").GetString()));
+    }
+
+    [Fact]
+    public async Task Customer_catalog_queries_do_not_expose_disabled_billers_or_disabled_services()
+    {
+        await using var host = await BillerCatalogTestHost.CreateAsync();
+        var inactiveBiller = await host.AddBillerAsync("Disabled Biller", "Inactive");
+        var serviceOnInactiveBiller = await host.AddServiceAsync(inactiveBiller.Id, "Hidden Service", "Active");
+
+        var activeBiller = await host.AddBillerAsync("Active Biller", "Active");
+        var activeService = await host.AddServiceAsync(activeBiller.Id, "Visible Service", "Active");
+        var disabledService = await host.AddServiceAsync(activeBiller.Id, "Disabled Service", "Inactive");
+
+        using var getDisabledBiller = await host.AnonymousClient.GetAsync($"/api/billers/{inactiveBiller.Id}");
+        Assert.Equal(HttpStatusCode.NotFound, getDisabledBiller.StatusCode);
+
+        using var getDisabledBillerServices = await host.AnonymousClient.GetAsync(
+            $"/api/billers/{inactiveBiller.Id}/services");
+        Assert.Equal(HttpStatusCode.NotFound, getDisabledBillerServices.StatusCode);
+
+        using var getServiceOnDisabledBiller = await host.AnonymousClient.GetAsync(
+            $"/api/billers/{inactiveBiller.Id}/services/{serviceOnInactiveBiller.Id}");
+        Assert.Equal(HttpStatusCode.NotFound, getServiceOnDisabledBiller.StatusCode);
+
+        using var getActiveBillerServices = await host.AnonymousClient.GetAsync(
+            $"/api/billers/{activeBiller.Id}/services");
+        using var servicesBody = await ReadJsonAsync(getActiveBillerServices);
+        Assert.Equal(HttpStatusCode.OK, getActiveBillerServices.StatusCode);
+        Assert.Equal(
+            [activeService.Name],
+            servicesBody.RootElement.EnumerateArray()
+                .Select(item => item.GetProperty("name").GetString()));
+
+        using var getDisabledService = await host.AnonymousClient.GetAsync(
+            $"/api/billers/{activeBiller.Id}/services/{disabledService.Id}");
+        Assert.Equal(HttpStatusCode.NotFound, getDisabledService.StatusCode);
+    }
+
     private static async Task<JsonDocument> ReadJsonAsync(HttpResponseMessage response) =>
         JsonDocument.Parse(await response.Content.ReadAsStringAsync());
 }

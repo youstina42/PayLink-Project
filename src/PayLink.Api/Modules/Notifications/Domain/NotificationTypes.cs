@@ -1,4 +1,3 @@
-
 namespace PayLink.Api.Modules.Notifications.Domain;
 
 public enum NotificationChannel
@@ -11,6 +10,7 @@ public enum NotificationChannel
 public enum NotificationStatus
 {
     PENDING,
+    PROCESSING,
     DELIVERED,
     UNDELIVERED
 }

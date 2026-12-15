@@ -29,6 +29,82 @@ public sealed class PaymentsOptions
     /// </summary>
     public Guid SystemActorUserId { get; set; } = DefaultSystemActorUserId;
 
+    /// <summary>
+    /// Explicit opt-in for the in-process simulated biller adapter in Development or Testing only.
+    /// Ignored in Production; the real <c>PaymentBillerAdapter</c> is registered by default.
+    /// </summary>
+    public bool UseSimulatedBillerAdapter { get; set; }
+
+    /// <summary>
+    /// Maximum number of status-query retry attempts for an Unknown payment before
+    /// marking it as awaiting reconciliation. Defaults to 3.
+    /// </summary>
+    public int MaxRetryAttempts { get; set; } = 3;
+
+    /// <summary>
+    /// Delay schedule in minutes for status-query retries of Unknown payments.
+    /// Defaults to 1, 5, and 15 minutes per the PayLink specification.
+    /// </summary>
+    public int[] RetryDelayMinutes { get; set; } = [1, 5, 15];
+
+    /// <summary>
+    /// Maximum number of eligible payments allowed within <see cref="VelocityWindowSeconds"/>
+    /// before the next payment triggers a temporary velocity block. Defaults to 5.
+    /// </summary>
+    public int VelocityMaxPaymentsPerWindow { get; set; } = 5;
+
+    /// <summary>
+    /// Sliding velocity evaluation window in seconds. Defaults to 60 seconds.
+    /// </summary>
+    public int VelocityWindowSeconds { get; set; } = 60;
+
+    /// <summary>
+    /// Duration of the automatic temporary account block when the velocity threshold
+    /// is exceeded, in minutes. Defaults to 10 minutes.
+    /// </summary>
+    public int VelocityBlockDurationMinutes { get; set; } = 10;
+
     public TimeSpan BillerTimeout =>
         TimeSpan.FromSeconds(BillerTimeoutSeconds > 0 ? BillerTimeoutSeconds : 10);
+
+    public int EffectiveMaxRetryAttempts =>
+        MaxRetryAttempts > 0 ? MaxRetryAttempts : 3;
+
+    public IReadOnlyList<TimeSpan> GetRetryDelays()
+    {
+        var maxAttempts = EffectiveMaxRetryAttempts;
+        var configured = RetryDelayMinutes?
+            .Where(minutes => minutes > 0)
+            .Select(minutes => TimeSpan.FromMinutes(minutes))
+            .ToArray() ?? [];
+
+        if (configured.Length == 0)
+        {
+            configured =
+            [
+                TimeSpan.FromMinutes(1),
+                TimeSpan.FromMinutes(5),
+                TimeSpan.FromMinutes(15)
+            ];
+        }
+
+        var delays = new TimeSpan[maxAttempts];
+        for (var index = 0; index < maxAttempts; index++)
+        {
+            delays[index] = index < configured.Length
+                ? configured[index]
+                : configured[^1];
+        }
+
+        return delays;
+    }
+
+    public int EffectiveVelocityMaxPaymentsPerWindow =>
+        VelocityMaxPaymentsPerWindow > 0 ? VelocityMaxPaymentsPerWindow : 5;
+
+    public TimeSpan VelocityWindow =>
+        TimeSpan.FromSeconds(VelocityWindowSeconds > 0 ? VelocityWindowSeconds : 60);
+
+    public TimeSpan VelocityBlockDuration =>
+        TimeSpan.FromMinutes(VelocityBlockDurationMinutes > 0 ? VelocityBlockDurationMinutes : 10);
 }

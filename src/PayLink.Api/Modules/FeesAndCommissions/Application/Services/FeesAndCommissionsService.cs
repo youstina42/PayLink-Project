@@ -105,8 +105,8 @@ public sealed class FeesAndCommissionsService : IFeesAndCommissionsService
 
         return await _walletRepository.ExecuteInTransactionAsync(async ct =>
         {
-            await EnsureTrustedProcessingActorAsync(ct);
-            await EnsureActiveServiceAsync(request.ServiceId, ct);
+            var actor = await EnsureTrustedProcessingActorAsync(ct);
+            await EnsureServiceExistsAsync(request.ServiceId, ct);
             var rules = await _repository.Query<FeeRule>()
                 .Where(rule => rule.ServiceId == request.ServiceId)
                 .ToListAsync(ct);
@@ -131,6 +131,21 @@ public sealed class FeesAndCommissionsService : IFeesAndCommissionsService
                 Tiers = request.Tiers
             };
             _repository.Add(feeRule);
+            _repository.Add(new AuditLogEntry
+            {
+                Id = Guid.NewGuid(),
+                ActorUserId = actor.Id,
+                ActorType = string.Equals(actor.Role, "System", StringComparison.OrdinalIgnoreCase)
+                    ? "SYSTEM"
+                    : "USER",
+                Action = "FeeRuleProvisioned",
+                EntityType = "FeeRule",
+                EntityId = feeRule.Id,
+                Why = "Initial fee rule provisioned.",
+                OldValue = null,
+                NewValue = SerializeFeeRule(feeRule),
+                At = _timeProvider.GetUtcNow().UtcDateTime
+            });
             return ToFeeRuleDto(feeRule);
         }, cancellationToken);
     }
@@ -151,7 +166,7 @@ public sealed class FeesAndCommissionsService : IFeesAndCommissionsService
             var rule = await _repository.Query<FeeRule>()
                 .SingleOrDefaultAsync(item => item.Id == request.FeeRuleId, ct)
                 ?? throw new InvalidOperationException("The fee rule does not exist.");
-            await EnsureActiveServiceAsync(rule.ServiceId, ct);
+            await EnsureServiceExistsAsync(rule.ServiceId, ct);
 
             var otherRules = await _repository.Query<FeeRule>()
                 .CountAsync(item => item.ServiceId == rule.ServiceId && item.Id != rule.Id, ct);
@@ -550,9 +565,20 @@ public sealed class FeesAndCommissionsService : IFeesAndCommissionsService
             promotion?.Id);
     }
 
-    private async Task EnsureActiveServiceAsync(Guid serviceId, CancellationToken cancellationToken)
+    private async Task EnsureServiceExistsAsync(Guid serviceId, CancellationToken cancellationToken)
     {
-        _ = await GetActiveServiceAsync(serviceId, cancellationToken);
+        var exists = await _repository.Query<BillerService>()
+            .AsNoTracking()
+            .Join(
+                _repository.Query<Biller>().AsNoTracking(),
+                service => service.BillerId,
+                biller => biller.Id,
+                (service, biller) => service.Id)
+            .AnyAsync(id => id == serviceId, cancellationToken);
+        if (!exists)
+        {
+            throw new InvalidOperationException("The biller service or its biller does not exist.");
+        }
     }
 
     private async Task<(BillerService Service, Biller Biller)> GetActiveServiceAsync(
@@ -568,14 +594,18 @@ public sealed class FeesAndCommissionsService : IFeesAndCommissionsService
                 (service, biller) => new { Service = service, Biller = biller })
             .SingleOrDefaultAsync(item => item.Service.Id == serviceId, cancellationToken)
             ?? throw new InvalidOperationException("The biller service or its biller does not exist.");
-        if (!string.Equals(result.Service.Status, "ACTIVE", StringComparison.OrdinalIgnoreCase) ||
-            !string.Equals(result.Biller.Status, "ACTIVE", StringComparison.OrdinalIgnoreCase))
+        if (!IsActiveStatus(result.Service.Status) ||
+            !IsActiveStatus(result.Biller.Status))
         {
             throw new InvalidOperationException("The biller service or its biller is inactive.");
         }
 
         return (result.Service, result.Biller);
     }
+
+    private static bool IsActiveStatus(string status) =>
+        string.Equals(status, "ACTIVE", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(status, "ENABLED", StringComparison.OrdinalIgnoreCase);
 
     private async Task<Promotion?> GetApplicablePromotionAsync(
         Guid billerId,

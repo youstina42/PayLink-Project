@@ -10,7 +10,7 @@ public sealed class BillerAdapterFactory : IBillerAdapterFactory
     {
         ArgumentNullException.ThrowIfNull(adapters);
 
-        var adaptersByKey = new Dictionary<string, IBillerAdapter>(StringComparer.Ordinal);
+        var adaptersByKey = new Dictionary<string, IBillerAdapter>(StringComparer.OrdinalIgnoreCase);
         foreach (var adapter in adapters)
         {
             ArgumentNullException.ThrowIfNull(adapter);
@@ -22,7 +22,8 @@ public sealed class BillerAdapterFactory : IBillerAdapterFactory
                     nameof(adapters));
             }
 
-            if (!adaptersByKey.TryAdd(adapter.AdapterKey, adapter))
+            var normalizedKey = adapter.AdapterKey.Trim();
+            if (!adaptersByKey.TryAdd(normalizedKey, adapter))
             {
                 throw new InvalidOperationException(
                     $"More than one biller adapter is registered for AdapterKey '{adapter.AdapterKey}'.");
@@ -36,7 +37,8 @@ public sealed class BillerAdapterFactory : IBillerAdapterFactory
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(adapterKey);
 
-        return _adapters.TryGetValue(adapterKey, out var adapter)
+        var normalizedKey = adapterKey.Trim();
+        return _adapters.TryGetValue(normalizedKey, out var adapter)
             ? adapter
             : throw new KeyNotFoundException(
                 $"No biller adapter is registered for AdapterKey '{adapterKey}'.");
@@ -50,6 +52,6 @@ public sealed class BillerAdapterFactory : IBillerAdapterFactory
             return false;
         }
 
-        return _adapters.TryGetValue(adapterKey, out adapter);
+        return _adapters.TryGetValue(adapterKey.Trim(), out adapter);
     }
 }

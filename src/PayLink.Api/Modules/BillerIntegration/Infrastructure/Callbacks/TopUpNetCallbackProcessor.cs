@@ -29,6 +29,7 @@ public sealed class TopUpNetCallbackProcessor(
         var secret = configuration["BillerIntegration:TopUpNet:CallbackSecret"];
         if (string.IsNullOrWhiteSpace(secret))
         {
+            logger.LogWarning("TopUpNet callback rejected: callback secret is not configured.");
             return BillerCallbackProcessingResult.Unavailable;
         }
 
@@ -37,6 +38,7 @@ public sealed class TopUpNetCallbackProcessor(
             signatureHeader.Length != 64 ||
             signatureHeader.Any(character => !(character is >= '0' and <= '9' or >= 'a' and <= 'f')))
         {
+            logger.LogWarning("TopUpNet callback rejected: invalid timestamp or signature header format.");
             return BillerCallbackProcessingResult.Invalid;
         }
 
@@ -44,6 +46,7 @@ public sealed class TopUpNetCallbackProcessor(
         if (timestamp < now - AllowedClockSkewSeconds ||
             timestamp > now + AllowedClockSkewSeconds)
         {
+            logger.LogWarning("TopUpNet callback rejected: timestamp outside allowed replay window.");
             return BillerCallbackProcessingResult.Invalid;
         }
 
@@ -59,6 +62,7 @@ public sealed class TopUpNetCallbackProcessor(
         }
         catch (FormatException)
         {
+            logger.LogWarning("TopUpNet callback rejected: signature header could not be decoded.");
             return BillerCallbackProcessingResult.Invalid;
         }
 
@@ -66,6 +70,7 @@ public sealed class TopUpNetCallbackProcessor(
         var expectedSignature = hmac.ComputeHash(signedContent);
         if (!CryptographicOperations.FixedTimeEquals(expectedSignature, suppliedSignature))
         {
+            logger.LogWarning("TopUpNet callback rejected: HMAC signature verification failed.");
             return BillerCallbackProcessingResult.Invalid;
         }
 
@@ -76,6 +81,7 @@ public sealed class TopUpNetCallbackProcessor(
         }
         catch (JsonException)
         {
+            logger.LogWarning("TopUpNet callback rejected: payload JSON could not be parsed.");
             return BillerCallbackProcessingResult.Invalid;
         }
 
@@ -85,6 +91,7 @@ public sealed class TopUpNetCallbackProcessor(
             string.IsNullOrWhiteSpace(payload.ProviderReference) ||
             !TryParseOffsetTimestamp(payload.OccurredAt, out var occurredAt))
         {
+            logger.LogWarning("TopUpNet callback rejected: required payload fields are missing or invalid.");
             return BillerCallbackProcessingResult.Invalid;
         }
 
@@ -96,11 +103,13 @@ public sealed class TopUpNetCallbackProcessor(
         };
         if (outcome is null)
         {
+            logger.LogWarning("TopUpNet callback rejected: unsupported callback status.");
             return BillerCallbackProcessingResult.Invalid;
         }
         if (outcome == NormalizedBillerCallbackOutcome.Failed &&
             string.IsNullOrWhiteSpace(payload.ErrorCode))
         {
+            logger.LogWarning("TopUpNet callback rejected: failed callback missing error code.");
             return BillerCallbackProcessingResult.Invalid;
         }
 

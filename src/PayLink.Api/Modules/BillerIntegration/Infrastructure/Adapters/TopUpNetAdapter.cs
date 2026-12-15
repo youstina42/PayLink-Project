@@ -81,6 +81,81 @@ public sealed class TopUpNetAdapter(HttpClient httpClient, string callbackUrl) :
         }
     }
 
+    public async Task<BillerPaymentResultDto> QueryPaymentStatusAsync(
+        BillerPaymentStatusRequestDto request,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        using var timeoutSource = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeoutSource.CancelAfter(PaymentTimeout);
+
+        try
+        {
+            var path = $"/api/v1/topups/{Uri.EscapeDataString(request.ClientReference)}";
+            using var response = await httpClient.GetAsync(path, timeoutSource.Token);
+            if (!response.IsSuccessStatusCode)
+            {
+                return Unknown("AMBIGUOUS_RESPONSE", "TopUpNet payment status could not be confirmed.");
+            }
+
+            var body = await response.Content.ReadAsStringAsync(timeoutSource.Token);
+            var result = JsonSerializer.Deserialize<TopUpStatusResponse>(body, JsonOptions);
+            if (result is null ||
+                !string.Equals(result.ClientReference, request.ClientReference, StringComparison.Ordinal))
+            {
+                return Unknown("INVALID_RESPONSE", "TopUpNet returned an invalid status response.");
+            }
+
+            if (string.Equals(result.Status, "succeeded", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(result.Status, "success", StringComparison.OrdinalIgnoreCase))
+            {
+                return new BillerPaymentResultDto(
+                    BillerPaymentOutcome.Succeeded,
+                    result.ProviderReference ?? request.ProviderReference,
+                    null,
+                    result.Message);
+            }
+
+            if (string.Equals(result.Status, "failed", StringComparison.OrdinalIgnoreCase) &&
+                !string.IsNullOrWhiteSpace(result.ErrorCode))
+            {
+                return new BillerPaymentResultDto(
+                    BillerPaymentOutcome.Failed,
+                    result.ProviderReference ?? request.ProviderReference,
+                    result.ErrorCode,
+                    result.Message ?? "TopUpNet reported that the payment failed.");
+            }
+
+            if (string.Equals(result.Status, "pending", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(result.Status, "accepted", StringComparison.OrdinalIgnoreCase))
+            {
+                return new BillerPaymentResultDto(
+                    BillerPaymentOutcome.Accepted,
+                    result.ProviderReference ?? request.ProviderReference,
+                    null,
+                    result.Message ?? "TopUpNet top-up is still processing.");
+            }
+
+            return Unknown("AMBIGUOUS_RESPONSE", "TopUpNet payment status could not be confirmed.");
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (OperationCanceledException)
+        {
+            return Unknown("TIMEOUT", "TopUpNet status query timed out; outcome is not confirmed.");
+        }
+        catch (HttpRequestException)
+        {
+            return Unknown("CONNECTION_FAILURE", "TopUpNet status could not be confirmed.");
+        }
+        catch (JsonException)
+        {
+            return Unknown("INVALID_RESPONSE", "TopUpNet returned an invalid status response.");
+        }
+    }
+
     private static BillerPaymentResultDto Unknown(string code, string message) =>
         new(BillerPaymentOutcome.Unknown, null, code, message);
 
@@ -92,4 +167,11 @@ public sealed class TopUpNetAdapter(HttpClient httpClient, string callbackUrl) :
         [property: JsonPropertyName("callbackUrl")] string CallbackUrl);
 
     private sealed record TopUpResponse(string? Status, string? ClientReference, string? ProviderReference);
+
+    private sealed record TopUpStatusResponse(
+        string? Status,
+        string? ClientReference,
+        string? ProviderReference,
+        string? ErrorCode,
+        string? Message);
 }

@@ -21,7 +21,12 @@ app.MapPost("/soap/billing", async (HttpContext context) =>
     var document = await XDocument.LoadAsync(context.Request.Body, LoadOptions.None, context.RequestAborted);
     var action = context.Request.Headers["SOAPAction"].ToString().Trim('"');
     var inquiry = action == "urn:AquaCo/Inquiry";
-    var operationName = inquiry ? "InquiryRequest" : "PaymentRequest";
+    var statusQuery = action == "urn:AquaCo/PaymentStatus";
+    var operationName = inquiry
+        ? "InquiryRequest"
+        : statusQuery
+            ? "PaymentStatusRequest"
+            : "PaymentRequest";
     if (!document.Descendants().Any(element => element.Name.LocalName == operationName))
         return Results.BadRequest();
     if (scenario == "malformed") return Results.Text("<soap:Envelope", "text/xml", statusCode: 200);
@@ -32,6 +37,8 @@ app.MapPost("/soap/billing", async (HttpContext context) =>
         return Results.Text(fault.ToString(SaveOptions.DisableFormatting), "text/xml", statusCode: 500);
     }
 
+    var requestedReference = document.Descendants()
+        .FirstOrDefault(element => element.Name.LocalName == "Reference")?.Value;
     var requestedAmount = document.Descendants()
         .FirstOrDefault(element => element.Name.LocalName == "Amount")?.Value;
     var hasValidAmount = decimal.TryParse(
@@ -39,23 +46,28 @@ app.MapPost("/soap/billing", async (HttpContext context) =>
             NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint,
             CultureInfo.InvariantCulture,
             out var amount);
-    var invalidPaymentAmount = !inquiry && (!hasValidAmount || amount <= 0);
-    var exceedsOutstandingAmount = !inquiry && hasValidAmount && amount > OutstandingAmount;
+    var invalidPaymentAmount = !inquiry && !statusQuery && (!hasValidAmount || amount <= 0);
+    var exceedsOutstandingAmount = !inquiry && !statusQuery && hasValidAmount && amount > OutstandingAmount;
     var code = scenario switch
     {
         "account-rejected" => "ACCT-404",
         "bill-rejected" => "BILL-410",
         "amount-rejected" => "AMT-409",
         "system-error" => "SYS-500",
+        "pending" when statusQuery => "PENDING",
         "unexpected" => "X-999",
         _ when invalidPaymentAmount || exceedsOutstandingAmount => "AMT-409",
         _ => "00"
     };
-    var operation = inquiry ? "InquiryResponse" : "PaymentResponse";
+    var operation = inquiry
+        ? "InquiryResponse"
+        : statusQuery
+            ? "PaymentStatusResponse"
+            : "PaymentResponse";
     var result = new XElement(aqua + operation,
         new XElement(aqua + "ResultCode", code),
-        new XElement(aqua + "ResultText", code == "00" ? "Approved" : "Mock rejection"),
-        new XElement(aqua + "Reference", "aqua-ref-1"));
+        new XElement(aqua + "ResultText", code == "00" ? "Approved" : code == "PENDING" ? "Pending" : "Mock rejection"),
+        new XElement(aqua + "Reference", string.IsNullOrWhiteSpace(requestedReference) ? "aqua-ref-1" : requestedReference));
     if (inquiry)
     {
         result.Add(new XElement(aqua + "OutstandingAmount", OutstandingAmount.ToString("F2", CultureInfo.InvariantCulture)));

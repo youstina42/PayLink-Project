@@ -173,6 +173,8 @@ public class Payment
     public bool AwaitingReconciliation { get; set; }
     public decimal MinAmountSnapshot { get; set; }
     public decimal MaxAmountSnapshot { get; set; }
+    public string? BillerInputsJson { get; set; }
+    public string? ProviderReference { get; set; }
     public DateTime CreatedAt { get; set; }
     public DateTime UpdatedAt { get; set; }
 
@@ -241,6 +243,7 @@ public class PaymentHistoryEvent
 {
     public Guid Id { get; set; }
     public Guid PaymentId { get; set; }
+    public long? SequenceNumber { get; set; }
     public string FromState { get; set; } = string.Empty;
     public string ToState { get; set; } = string.Empty;
     public DateTime At { get; set; }
@@ -332,6 +335,9 @@ public class Notification
     public DateTime? NextAttemptAt { get; set; }
     public DateTime? DeliveredAt { get; set; }
     public string? LastError { get; set; }
+    public int AttemptCount { get; set; }
+    public string? ClaimOwner { get; set; }
+    public DateTime? ClaimedUntil { get; set; }
 }
 
 
@@ -357,6 +363,11 @@ public class SettlementFile
     public Guid BillerId { get; set; }
     public DateOnly FileDate { get; set; }
     public DateTime ImportedAt { get; set; }
+    public string? ContentHash { get; set; }
+    public bool IsAuthoritativeFinal { get; set; }
+    public string Currency { get; set; } = "EGP";
+    public int RevisionNumber { get; set; } = 1;
+    public Guid? ImportedByUserId { get; set; }
 }
 
 // 27. SETTLEMENT_ROWS
@@ -365,7 +376,9 @@ public class SettlementRow
     public Guid Id { get; set; }
     public Guid SettlementFileId { get; set; }
     public string Reference { get; set; } = string.Empty;
+    public string? ProviderReference { get; set; }
     public decimal Amount { get; set; }
+    public string Currency { get; set; } = "EGP";
     public string Status { get; set; } = string.Empty;
 }
 
@@ -376,6 +389,9 @@ public class ReconciliationReport
     public Guid SettlementFileId { get; set; }
     public DateOnly ReportDate { get; set; }
     public bool NoDifferences { get; set; }
+    public int TotalSettlementRows { get; set; }
+    public int MatchedCount { get; set; }
+    public int ResolvedUnknownCount { get; set; }
     public DateTime GeneratedAt { get; set; }
 }
 
@@ -393,4 +409,30 @@ public class ReconciliationDifference
     public decimal? PayLinkAmount { get; set; }
     public string Details { get; set; } = string.Empty;
     public bool Resolved { get; set; }
+    public Guid? ResolvedByUserId { get; set; }
+    public DateTime? ResolvedAt { get; set; }
+    public string? ResolutionDecision { get; set; }
+    public string? ResolutionReason { get; set; }
+    public string? EvidenceJson { get; set; }
+    public byte[] RowVersion { get; set; } = [];
+}
+
+// 30. RECONCILIATION_JOB_RUNS
+public class ReconciliationJobRun
+{
+    public Guid Id { get; set; }
+    public Guid BillerId { get; set; }
+    public DateOnly ReportDate { get; set; }
+    public string Status { get; set; } = "PENDING";
+    public int AttemptCount { get; set; }
+    public string? ClaimOwner { get; set; }
+    public DateTime? ClaimedUntil { get; set; }
+    public DateTime? NextAttemptAt { get; set; }
+    public Guid? SettlementFileId { get; set; }
+    public Guid? ReportId { get; set; }
+    public string? LastError { get; set; }
+    public DateTime? StartedAt { get; set; }
+    public DateTime? CompletedAt { get; set; }
+    public DateTime CreatedAt { get; set; }
+    public DateTime UpdatedAt { get; set; }
 }

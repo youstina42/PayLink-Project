@@ -45,4 +45,23 @@ public sealed class SimulatedBillerAdapter : IBillerAdapter
             $"SIM-{request.Reference}",
             "Simulated biller accepted the payment."));
     }
+
+    public Task<BillerDispatchResult> QueryStatusAsync(
+        BillerDispatchRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        if (string.Equals(request.AdapterKey, "netco", StringComparison.OrdinalIgnoreCase))
+        {
+            return Task.FromResult(BillerDispatchResult.Pending(
+                "The payment is still queued for NetCo's next result file.",
+                request.ProviderReference));
+        }
+
+        return Task.FromResult(BillerDispatchResult.Succeeded(
+            request.ProviderReference ?? $"SIM-{request.Reference}",
+            "Simulated biller confirmed payment status."));
+    }
 }

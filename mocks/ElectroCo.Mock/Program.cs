@@ -53,6 +53,32 @@ app.MapPost("/api/v2/payments", async (HttpContext context) =>
         return Results.Json(new { paymentStatus = "FAILED", errorCode = "INVALID_AMOUNT", errorMessage = "The payment amount is invalid." });
     return Results.Json(new { paymentStatus = "SUCCEEDED", providerTransactionId = "ECO-TXN-123" });
 });
+app.MapPost("/api/v2/payments/status", async (HttpContext context) =>
+{
+    var rawBody = await ReadVerifiedBody(context, signingSecret);
+    if (rawBody is null) return Results.Unauthorized();
+    if (!await DelayOrAbort(context, delay, scenario)) return Results.StatusCode(503);
+    if (scenario == "malformed") return Results.Text("not-json", "application/json", statusCode: 200);
+    if (scenario == "unexpected") return Results.Json(new { paymentStatus = "OTHER" });
+    using var body = JsonDocument.Parse(rawBody);
+    var root = body.RootElement;
+    if (!root.TryGetProperty("clientReference", out var clientReference) ||
+        clientReference.ValueKind != JsonValueKind.String ||
+        string.IsNullOrWhiteSpace(clientReference.GetString()))
+        return Results.BadRequest(new { errorCode = "INVALID_REQUEST" });
+    if (scenario == "ambiguous")
+    {
+        context.Abort();
+        return Results.StatusCode(503);
+    }
+    if (scenario == "pending")
+        return Results.Json(new { paymentStatus = "PENDING", providerTransactionId = "ECO-TXN-" + clientReference.GetString() });
+    if (scenario == "unknown")
+        return Results.Json(new { paymentStatus = "UNKNOWN", errorCode = "PROCESSING_UNCERTAIN", errorMessage = "Payment status could not be confirmed." });
+    if (scenario == "reject")
+        return Results.Json(new { paymentStatus = "FAILED", errorCode = "INVALID_AMOUNT", errorMessage = "The payment amount is invalid." });
+    return Results.Json(new { paymentStatus = "SUCCEEDED", providerTransactionId = "ECO-TXN-" + clientReference.GetString() });
+});
 app.Run();
 
 static async Task<byte[]?> ReadVerifiedBody(HttpContext context, string secret)

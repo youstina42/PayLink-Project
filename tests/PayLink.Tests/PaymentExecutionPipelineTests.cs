@@ -472,14 +472,25 @@ public sealed class PaymentExecutionPipelineTests : IDisposable
         Assert.Equal("BILLER_TIMEOUT", timeoutEvent.ErrorCode);
     }
 
-    [Fact]
-    public async Task Unknown_payment_retries_at_one_five_and_fifteen_minutes_then_stops()
+    [Theory]
+    [InlineData("STATUS_QUERY_NOT_SUPPORTED", false)]
+    [InlineData("BILLER_404_NOT_FOUND", true)]
+    public async Task Unknown_payment_retries_query_status_only_and_preserve_hold_for_inconclusive_results(
+        string statusErrorCode,
+        bool returnFailedStatus)
     {
         var sends = 0;
+        var queries = 0;
         var adapter = new DelegateBillerAdapter("test", _ =>
         {
             sends++;
             return BillerDispatchResult.Unknown("BILLER_TIMEOUT", "No response.");
+        }, _ =>
+        {
+            queries++;
+            return returnFailedStatus
+                ? BillerDispatchResult.Failed(statusErrorCode, "The provider returned 404 Not Found.")
+                : BillerDispatchResult.Unknown(statusErrorCode, "The provider could not confirm the outcome.");
         });
 
         await using var db = NewContext();
@@ -519,7 +530,8 @@ public sealed class PaymentExecutionPipelineTests : IDisposable
             }
         }
 
-        Assert.Equal(4, sends);
+        Assert.Equal(1, sends);
+        Assert.Equal(3, queries);
         Assert.Equal(3, await db.RetryAttempts.CountAsync(item => item.PaymentId == paymentId));
         Assert.All(
             await db.RetryAttempts.Where(item => item.PaymentId == paymentId).ToListAsync(),
@@ -559,11 +571,17 @@ public sealed class PaymentExecutionPipelineTests : IDisposable
         var releaseRequest = new TaskCompletionSource(
             TaskCreationOptions.RunContinuationsAsynchronously);
         var sends = 0;
+        var queries = 0;
         var adapter = new AsyncDelegateBillerAdapter(
             "test",
+            (_, _) =>
+            {
+                Interlocked.Increment(ref sends);
+                return Task.FromResult(BillerDispatchResult.Succeeded("unexpected-resubmission"));
+            },
             async (_, cancellationToken) =>
             {
-                if (Interlocked.Increment(ref sends) == 1)
+                if (Interlocked.Increment(ref queries) == 1)
                 {
                     requestStarted.TrySetResult();
                     await releaseRequest.Task.WaitAsync(cancellationToken);
@@ -661,7 +679,8 @@ public sealed class PaymentExecutionPipelineTests : IDisposable
                 .RetryAsync(attemptId);
             await secondWorker.WaitAsync(watchdog);
 
-            Assert.Equal(1, Volatile.Read(ref sends));
+            Assert.Equal(0, Volatile.Read(ref sends));
+            Assert.Equal(1, Volatile.Read(ref queries));
         }
         finally
         {
@@ -677,7 +696,8 @@ public sealed class PaymentExecutionPipelineTests : IDisposable
             }
         }
 
-        Assert.Equal(1, Volatile.Read(ref sends));
+        Assert.Equal(0, Volatile.Read(ref sends));
+        Assert.Equal(1, Volatile.Read(ref queries));
 
         async Task<string?> ReadRetryClaimValueAsync(
             Guid retryId,
@@ -1406,13 +1426,18 @@ public sealed class PaymentExecutionPipelineTests : IDisposable
     {
         private readonly string _adapterKey;
         private readonly Func<BillerDispatchRequest, BillerDispatchResult> _send;
+        private readonly Func<BillerDispatchRequest, BillerDispatchResult> _query;
 
         public DelegateBillerAdapter(
             string adapterKey,
-            Func<BillerDispatchRequest, BillerDispatchResult> send)
+            Func<BillerDispatchRequest, BillerDispatchResult> send,
+            Func<BillerDispatchRequest, BillerDispatchResult>? query = null)
         {
             _adapterKey = adapterKey;
             _send = send;
+            _query = query ?? (_ => BillerDispatchResult.Unknown(
+                "STATUS_QUERY_NOT_SUPPORTED",
+                "The test adapter does not provide provider status."));
         }
 
         public bool CanHandle(string adapterKey) =>
@@ -1425,19 +1450,32 @@ public sealed class PaymentExecutionPipelineTests : IDisposable
             cancellationToken.ThrowIfCancellationRequested();
             return Task.FromResult(_send(request));
         }
+
+        public Task<BillerDispatchResult> QueryStatusAsync(
+            BillerDispatchRequest request,
+            CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return Task.FromResult(_query(request));
+        }
     }
 
     private sealed class AsyncDelegateBillerAdapter : IBillerAdapter
     {
         private readonly string _adapterKey;
         private readonly Func<BillerDispatchRequest, CancellationToken, Task<BillerDispatchResult>> _send;
+        private readonly Func<BillerDispatchRequest, CancellationToken, Task<BillerDispatchResult>> _query;
 
         public AsyncDelegateBillerAdapter(
             string adapterKey,
-            Func<BillerDispatchRequest, CancellationToken, Task<BillerDispatchResult>> send)
+            Func<BillerDispatchRequest, CancellationToken, Task<BillerDispatchResult>> send,
+            Func<BillerDispatchRequest, CancellationToken, Task<BillerDispatchResult>>? query = null)
         {
             _adapterKey = adapterKey;
             _send = send;
+            _query = query ?? ((_, _) => Task.FromResult(BillerDispatchResult.Unknown(
+                "STATUS_QUERY_NOT_SUPPORTED",
+                "The test adapter does not provide provider status.")));
         }
 
         public bool CanHandle(string adapterKey) =>
@@ -1447,6 +1485,11 @@ public sealed class PaymentExecutionPipelineTests : IDisposable
             BillerDispatchRequest request,
             CancellationToken cancellationToken = default) =>
             _send(request, cancellationToken);
+
+        public Task<BillerDispatchResult> QueryStatusAsync(
+            BillerDispatchRequest request,
+            CancellationToken cancellationToken = default) =>
+            _query(request, cancellationToken);
     }
 
     private sealed class FixedProviderResultAdapter(

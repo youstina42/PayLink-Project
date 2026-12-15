@@ -46,9 +46,9 @@ its history event; the fee/funds/biller pipeline is not run for that request.
 
 | Order | Check | Behavior | Rejection code |
 |---:|---|---|---|
-| 1 | Blocked account | Rejects an active administrative or temporary block. | `account_blocked` |
-| 2 | Velocity | Counts earlier non-rejected payments for the customer in the 60-second window. If five are already present, rejects the current (sixth or later) attempt and creates a 10-minute temporary account block. | `velocity_limit_exceeded` |
-| 3 | Daily limit | Adds this payment's `Amount` to the customer's non-rejected payment amounts in the UTC calendar day and rejects only if the configured verification-level daily cap would be exceeded. A total exactly equal to the cap is allowed. | `daily_limit_exceeded` |
+| 1 | Blocked account | Rejects an active administrative or temporary block. Expired temporary blocks clear stale blocked status only when the latest block on the account is expired (never weakening a newer manual block). | `account_blocked` |
+| 2 | Velocity | Counts earlier non-rejected payments for the customer in the configurable window (default 60 seconds). If the threshold (default 5) is already met, rejects the current attempt, creates a temporary block (default 10 minutes), and writes an atomic `AccountVelocityBlocked` audit entry. | `velocity_limit_exceeded` |
+| 3 | Daily limit | Adds this payment's `Amount` to today's in-flight (`Initiated`, `FundsHeld`, `SentToBiller`), `Unknown`, and `Completed` payment amounts in the UTC calendar day (excluding `Rejected`, `Failed`, and `Refunded`) and rejects only if the configured verification-level daily cap would be exceeded. Consistent with `AccountsAndWalletService`. | `daily_limit_exceeded` |
 
 The fraud context uses the payment's customer ID, payment ID, base amount, and
 creation timestamp. `Rejected` payments and the current payment are excluded
@@ -82,37 +82,50 @@ contract.
 4. **Run fraud checks.** The ordered checks above run before fee calculation,
    wallet movement, or biller dispatch. A rejection is returned as the new
    payment's result; it has no wallet hold.
-5. **Validate the biller and calculate the fee.** The pipeline resolves the
-   persisted service, biller, adapter key, active state and amount bounds. It
-   calculates and persists the fee and total. A failed pre-hold validation
-   rejects the payment without a hold.
+5. **Validate biller, required inputs, and fee.** The pipeline resolves the
+   persisted service, biller, adapter key, active state and amount bounds, and
+   validates persisted required fields (`REQUIRED_FIELDS`) against merged inquiry
+   and direct `BillerInputsJson` values before touching the wallet. It then
+   calculates and persists the fee and total. Any pre-hold failure rejects the
+   payment (`Initiated -> Rejected`) without creating a hold.
 6. **Hold funds.** The Accounts and Wallet service reserves the persisted total
-   (amount plus fee). A successful hold is followed by `FundsHeld`. If available
-   funds are insufficient, the attempt is rejected and no biller request is
-   made. The wallet outcome service owns balance/ledger mutations.
-7. **Dispatch.** After preparing the biller inputs, the payment transitions to
-   `SentToBiller` and the adapter receives the PayLink reference, service,
-   amount, total, currency, and inputs. The same reference is reused for retries.
-8. **Apply a definitive outcome.** Success transitions to `Completed`, captures
-   the hold, and processes an agent commission when applicable. A confirmed
-   refusal transitions through `Failed`, releases the hold, then transitions to
-   `Refunded`. These money movements are idempotent and recorded through the
-   wallet/ledger service.
+   (amount plus fee) using canonical `WALLETS -> PAYMENTS` lock ordering and
+   database-side ledger aggregation. A successful hold is followed by `FundsHeld`.
+   If available funds are insufficient, the attempt is rejected and no biller
+   request is made.
+7. **Dispatch.** After preparing the biller inputs and any provider reference,
+   the payment transitions to `SentToBiller` and the adapter receives the PayLink
+   reference, service, amount, total, currency, inputs, and provider reference.
+8. **Apply a definitive outcome.** Success transitions to `Completed`, persists
+   any returned `ProviderReference`, captures the hold, and then processes agent
+   commission outside the customer capture transaction so commission failures
+   never roll back a confirmed payment and remain durably recoverable via
+   `RepairCompletedOutcomeAsync` / `RepairPendingAgentCommissionsAsync`. A
+   confirmed refusal transitions through `Failed`, releases the hold, then
+   transitions to `Refunded`. Every `PaymentHistoryEvent` receives a monotonic
+   `SequenceNumber` for deterministic transition ordering even under identical
+   timestamps.
 9. **Handle deferred acceptance and callbacks.** An adapter's `Pending` result
-   leaves the payment in `SentToBiller` with the hold active. TopUpNet callbacks
-   are authenticated by the signed raw request body and can resolve a payment
-   in `SentToBiller` or `Unknown`. Success captures the hold; failure releases
-   it. Provider event IDs are deduplicated, late callbacks are recorded as
-   ignored, and applying a callback cancels outstanding retries.
-10. **Handle uncertainty and retry.** A timeout (default 10 seconds), caller
-    cancellation after dispatch, adapter exception, missing result, or
-    ambiguous provider response becomes `Unknown`, retaining the hold. A
-    persisted retry worker polls every five seconds and processes due attempts.
-    If still unknown, it retries after 1, 5, and 15 minutes (each delay follows
-    the preceding unresolved attempt). After the third unresolved retry, it
-    marks the payment as awaiting reconciliation and stops automatic retries.
-    Reconciliation is not implemented, so the hold remains pending; no
-    in-repository process resolves it after the retries are exhausted.
+   persists any `ProviderReference` and leaves the payment in `SentToBiller`
+   with the hold active. TopUpNet callbacks enforce a 64 KiB body limit, verify
+   HMAC-SHA256 signatures and replay window with sanitized failure logging,
+   deduplicate `ProviderEventId` across concurrent contexts, persist and audit
+   unknown payment references (`UNKNOWN_REFERENCE`), and distinguish harmless
+   duplicate terminal callbacks (`IGNORED_DUPLICATE_TERMINAL`) from conflicting
+   terminal outcomes (`CONFLICT_TERMINAL` + `CallbackOutcomeConflict` audit)
+   without altering terminal state or moving money.
+10. **Handle uncertainty and status-query retries.** A timeout (default 10
+    seconds), caller cancellation after dispatch, adapter exception, missing
+    result, or ambiguous provider response becomes `Unknown`, retaining the hold.
+    A persisted retry worker polls every five seconds using `TimeProvider`,
+    executes due retries via `IBillerAdapter.QueryStatusAsync` (status queries
+    rather than payment resubmission), and recovers any missing agent commissions.
+    Retry delays and max attempts are configurable via `PaymentsOptions`
+    (defaults: 3 attempts at 1, 5, and 15 minutes). In-flight `Unknown` payments
+    continue retrying even if their biller or service is later disabled, and
+    `Pending` status responses keep the payment `Unknown` until confirmed or
+    retries are exhausted (at which point `AwaitingReconciliation = true` is set
+    without automatic refund).
 11. **Return a result.** The internal outcome contains payment ID, reference,
     state, amount, fee, and total. A replay returns the stored result rather than
     recalculating it.
@@ -121,34 +134,31 @@ The pipeline intentionally does not re-dispatch `SentToBiller` or `Unknown`
 payments on an idempotency replay. It can repair incomplete wallet outcomes for
 `Completed` or `Failed` records without repeating a capture or release.
 
-## Notifications currently triggered by payment processing
+## Notifications triggered by payment processing
 
-The synchronous/retry confirmed-failure path queues an SMS using
-`PaymentFailedWithReason`; notification delivery is asynchronous and retries
+`PaymentNotificationObserver` observes persisted `PaymentHistoryEvents` (ordered
+by `At, SequenceNumber`) for `Completed` and `Failed` transitions and creates
+deduplicated SMS, email (when configured), and push notification records before
+waking `NotificationWorker` via RabbitMQ. Post-migration history rows receive a
+monotonic `SequenceNumber` from SQL Server sequence `PaymentHistorySequence`,
+while pre-migration historical rows retain `SequenceNumber = NULL` (avoiding
+fabricated GUID-clustered identity ordering) and can be ordered via
+`PaymentHistoryOrdering.Order(...)` using persisted `FromState -> ToState`
+links when timestamps match. Notification delivery is asynchronous and retries
 failed sends three times before marking the message `UNDELIVERED`.
-
-The payment pipeline does **not** currently queue a success notification or a
-push notification on completion. The TopUpNet callback failure path also does
-not queue the payment-failure SMS. Generic notification endpoints and senders
-exist, but they do not make those payment-triggered notifications available.
 
 ## Known implementation gaps and boundaries
 
-- There are no HTTP routes for payment creation, bill inquiry, payment status,
-  payment history, or manual payment retry. `CreatePaymentRequest` is not an
-  exposed REST contract.
-- Direct-payment `BillerInputs` contribute to the idempotency fingerprint but
-  are not persisted or passed to the execution pipeline. Inquiry-based inputs
-  are loaded from the persisted inquiry. This current limitation is described
-  in [payment-idempotency.md](./payment-idempotency.md).
-- No NetCo batch adapter, settlement-file ingestion, or reconciliation report
-  implementation is present. `Unknown` records can be flagged as awaiting
-  reconciliation, but no implemented process resolves them from a settlement
-  file.
+- There are no HTTP routes yet for payment creation, bill inquiry, payment
+  status, payment history, or manual payment retry (planned for Batch 3/4).
+- Automated settlement resolution of `Unknown` payments from reconciliation files
+  belongs to Batch 3; manual reconciliation reports and difference review exist.
 - Completed-payment refund requests and privileged approval are a separate
-  Accounts and Wallet flow. `Refunded` in this payment state machine means that
-  a failed payment's hold was released; it is not the result of the separate
-  completed-payment refund request.
+  Accounts and Wallet flow (with filtered unique DB protection against duplicate
+  active `PENDING`/`APPROVED` requests per payment). `Refunded` in this payment
+  state machine means that a failed payment's hold was released.
+- In-process payment concurrency locks use reference-counted
+  `KeyedConcurrencyGate<TKey>` cleanup to prevent unbounded lock dictionary growth.
 
 ## Implementation references
 

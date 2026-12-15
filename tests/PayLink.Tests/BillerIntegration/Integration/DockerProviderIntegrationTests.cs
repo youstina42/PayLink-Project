@@ -14,10 +14,15 @@ public sealed class DockerProviderIntegrationTests
     public async Task ElectroCo_mock_handles_real_http_inquiry_and_payment()
     {
         using var client = CreateClient("PAYLINK_ELECTROCO_URL", "http://localhost:5101");
+        var signingSecret = Environment.GetEnvironmentVariable("PAYLINK_ELECTROCO_SIGNING_SECRET")
+            ?? Environment.GetEnvironmentVariable("ELECTROCO_SIGNING_SECRET");
+        Assert.False(
+            string.IsNullOrWhiteSpace(signingSecret),
+            "Set PAYLINK_ELECTROCO_SIGNING_SECRET (or ELECTROCO_SIGNING_SECRET) to run ElectroCo Docker provider integration tests.");
+
         var adapter = new ElectroCoAdapter(client, new ElectroCoOptions
         {
-            SigningSecret = Environment.GetEnvironmentVariable("PAYLINK_ELECTROCO_SIGNING_SECRET")
-                ?? "local-electroco-v2-development-secret"
+            SigningSecret = signingSecret
         });
         var serviceId = Guid.Parse("11111111-1111-1111-1111-111111111111");
 
@@ -30,10 +35,16 @@ public sealed class DockerProviderIntegrationTests
             25.00m,
             "EGP",
             new Dictionary<string, string> { ["meterNumber"] = "M-HTTP-1" }));
+        var status = await adapter.QueryPaymentStatusAsync(new BillerPaymentStatusRequestDto(
+            serviceId,
+            "electro-status-" + Guid.NewGuid().ToString("N"),
+            new Dictionary<string, string> { ["meterNumber"] = "M-HTTP-1" },
+            payment.ProviderReference));
 
         Assert.True(inquiry.IsSuccessful);
         Assert.Equal(125.50m, inquiry.AmountDue);
         Assert.Equal(BillerPaymentOutcome.Succeeded, payment.Outcome);
+        Assert.Equal(BillerPaymentOutcome.Succeeded, status.Outcome);
 
         using var invalidRequest = new HttpRequestMessage(HttpMethod.Post, "/api/v2/inquiries")
         {
@@ -51,9 +62,8 @@ public sealed class DockerProviderIntegrationTests
         using var rejectedPayment = await client.SendAsync(invalidPayment);
         Assert.Equal(HttpStatusCode.Unauthorized, rejectedPayment.StatusCode);
 
-        const string mockSecret = "local-electroco-v2-development-secret";
         var signatureForOriginalBody = Convert.ToHexStringLower(HMACSHA256.HashData(
-            Encoding.UTF8.GetBytes(mockSecret), Encoding.UTF8.GetBytes("{}")));
+            Encoding.UTF8.GetBytes(signingSecret), Encoding.UTF8.GetBytes("{}")));
         using var modifiedBody = new HttpRequestMessage(HttpMethod.Post, "/api/v2/inquiries")
         {
             Content = new StringContent("{ }", Encoding.UTF8, "application/json")
@@ -73,12 +83,15 @@ public sealed class DockerProviderIntegrationTests
         var inquiry = await adapter.InquireAsync(new BillerInquiryRequestDto(serviceId, inputs));
         var withinBill = await adapter.SubmitPaymentAsync(new BillerPaymentRequestDto(
             serviceId, "aqua-http-in", 75.00m, "EGP", inputs, inquiry.ProviderReference));
+        var status = await adapter.QueryPaymentStatusAsync(new BillerPaymentStatusRequestDto(
+            serviceId, "aqua-http-in", inputs, withinBill.ProviderReference));
         var aboveBill = await adapter.SubmitPaymentAsync(new BillerPaymentRequestDto(
             serviceId, "aqua-http-over", 75.01m, "EGP", inputs, inquiry.ProviderReference));
 
         Assert.True(inquiry.IsSuccessful);
         Assert.Equal(75.00m, inquiry.AmountDue);
         Assert.Equal(BillerPaymentOutcome.Succeeded, withinBill.Outcome);
+        Assert.Equal(BillerPaymentOutcome.Succeeded, status.Outcome);
         Assert.Equal(BillerPaymentOutcome.Failed, aboveBill.Outcome);
         Assert.Equal("AMT-409", aboveBill.ErrorCode);
     }
@@ -123,7 +136,7 @@ public sealed class DockerProviderIntegrationTests
     }
 
     [DockerProviderIntegrationFact]
-    public async Task TopUpNet_mock_unknown_payment_callback_receives_temporary_failure()
+    public async Task TopUpNet_mock_unknown_payment_callback_is_recorded_and_acknowledged()
     {
         var callbackUrl = Environment.GetEnvironmentVariable("PAYLINK_TOPUPNET_CALLBACK_URL")
             ?? "http://paylink-api:8080/api/biller-callbacks/topupnet";
@@ -136,9 +149,15 @@ public sealed class DockerProviderIntegrationTests
             50.00m,
             "EGP",
             new Dictionary<string, string> { ["phoneNumber"] = "01000000000" }));
+        var status = await adapter.QueryPaymentStatusAsync(new BillerPaymentStatusRequestDto(
+            Guid.Parse("11111111-1111-1111-1111-111111111111"),
+            clientReference,
+            new Dictionary<string, string> { ["phoneNumber"] = "01000000000" },
+            result.ProviderReference));
 
         Assert.Equal(BillerPaymentOutcome.Accepted, result.Outcome);
         Assert.False(string.IsNullOrWhiteSpace(result.ProviderReference));
+        Assert.Equal(BillerPaymentOutcome.Succeeded, status.Outcome);
 
         using var deliveryResponse = await WaitForCallbackDeliveryAsync(mockClient, clientReference);
         Assert.Equal("completed", deliveryResponse.RootElement.GetProperty("state").GetString());
@@ -146,7 +165,7 @@ public sealed class DockerProviderIntegrationTests
         Assert.NotEmpty(responseStatusCodes.EnumerateArray());
         Assert.All(
             responseStatusCodes.EnumerateArray(),
-            statusCode => Assert.Equal((int)HttpStatusCode.ServiceUnavailable, statusCode.GetInt32()));
+            statusCode => Assert.Equal((int)HttpStatusCode.OK, statusCode.GetInt32()));
     }
 
     private static async Task<JsonDocument> WaitForCallbackDeliveryAsync(HttpClient client, string clientReference)

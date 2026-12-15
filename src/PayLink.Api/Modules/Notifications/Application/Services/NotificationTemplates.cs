@@ -15,7 +15,10 @@ public static class NotificationTemplates
                 "Hello {CustomerName}, your payment {PaymentReference} of {Amount} {Currency} has failed. Reason: {Reason}.",
 
             ["PaymentPending"] =
-                "Hello {CustomerName}, your payment {PaymentReference} is pending."
+                "Hello {CustomerName}, your payment {PaymentReference} is pending.",
+
+            ["PaymentUnknown"] =
+                "Hello {CustomerName}, your payment {PaymentReference} of {Amount} {Currency} is still being processed. Your funds remain safely held while we confirm the outcome."
         };
 
     public static string Render(

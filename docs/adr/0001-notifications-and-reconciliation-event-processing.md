@@ -1,74 +1,109 @@
 # ADR 0001: Event processing for Notifications and Reconciliation
 
-- **Status:** Accepted — team review confirmed
-- **Date:** 2026-12-14
+- **Status:** Accepted — evolved in Batch 3 for production reliability
+- **Date:** 2026-12-15
 - **Decision owners:** PayLink project team
 
 ## Context
 
-Payment completion and failure must be communicated without allowing an SMS,
-email, or push-provider outage to change a payment result. Notifications also
-need retry state that survives application restarts. Reconciliation must
-compare biller settlement rows with PayLink payments and retain differences for
-support review.
-
-The existing application stores payment state transitions in SQL Server and is
-run through Docker Compose. No provider credentials or team-approved broker
-contract were present in the repository when this ADR was drafted.
+Payment completion, failure, and prolonged uncertainty (`Unknown`) must be
+communicated to customers without allowing an SMS, email, push-provider, or
+message-broker outage to alter or roll back a financial transaction. Delivery
+retries must survive restarts and multi-instance scaling without duplicating
+sends. Reconciliation must accurately match biller settlement files, safely
+resolve `Unknown` payments only on authoritative evidence, flag conflicting
+terminal states (Hard Case 7) for audited support review, and support both
+manual API imports and automated daily scheduling inside the modular monolith.
 
 ## Decision
 
-1. Treat committed `PaymentHistoryEvent` rows as the durable source of payment
-   events. A background Observer reads terminal `Completed` and `Failed`
-   transitions after payment transactions commit.
-2. Persist notification requests in SQL Server before attempting broker
-   publication. Use RabbitMQ as a durable notification wake-up queue, with SQL
-   polling as the recovery path.
-3. Keep payment processing independent of notification delivery. Notification
-   provider failures update only notification retry state.
-4. Import settlement CSV data through the Reconciliation module, compare
-   normalized status and amount by payment reference using the latest persisted
-   `PaymentHistoryEvent` where available, and persist the report and differences
-   for later support review.
-5. Run the API worker and RabbitMQ using the existing Compose deployment.
-   Provider adapters remain replaceable; current adapters simulate delivery.
-6. Require JWT bearer authentication with the `Admin`, `Support`, or
-   `SupportEmployee` role for reconciliation operations. Keep settlement-file
-   import manual through the API.
+1. **Event-driven Observer on committed payment history:** Treat committed
+   `PAYMENT_HISTORY_EVENTS` rows as the durable event log.
+   `PaymentNotificationObserver` observes `Completed`, `Failed`, and initial
+   `Unknown` transitions ordered via `PaymentHistoryOrdering`, skips stale
+   `Unknown` events once a payment is terminal, and persists durable
+   `NOTIFICATIONS` rows protected by a `(PaymentHistoryEventId, ChannelCode)`
+   unique index before publishing wake-up IDs.
+2. **RabbitMQ with connection reuse, publisher confirms, and DLQ:** Use
+   RabbitMQ as the asynchronous notification delivery queue inside the existing
+   Docker Compose topology. `RabbitMqNotificationQueue` reuses a single managed
+   `IConnection` and thread-safe publisher-confirmed `IChannel`, acknowledges
+   deliveries only after the SQL Server outcome is persisted, bounds transient
+   consumer retries, and routes malformed/poison or retry-exhausted messages to
+   `paylink.notifications.dlx` / `paylink.notifications.dlq`. SQL polling
+   recovers any notifications created while RabbitMQ is unavailable.
+3. **Atomic SQL leases for multi-worker concurrency:** Notification workers
+   claim due rows atomically (`Status = PROCESSING`, `ClaimOwner`,
+   `ClaimedUntil`) via SQL conditional `UPDATE`, execute provider I/O outside
+   any database transaction, pass `Notification.Id` as a provider idempotency
+   key, and reclaim expired leases after worker crashes.
+4. **Authoritative `Unknown` payment settlement via Payments seam:**
+   `ReconciliationService` delegates financial transitions exclusively through
+   `IPaymentReconciliationSettlementService` in the Payments module, preserving
+   `PaymentConcurrencyGate`, canonical `WALLETS -> PAYMENTS` SQL locking,
+   exactly-once hold capture/release, isolated agent commission processing, and
+   atomic financial audits. Settlement rows and file absence are not financial
+   evidence. Reconciliation may settle an `Unknown` payment only from a
+   definitive `IBillerAdapter.QueryStatusAsync` response for that persisted
+   payment; the query contract must never submit a new payment, and its default
+   implementation returns `Unknown`. Ambiguous `NotFound`, unsupported, pending,
+   or unknown responses preserve the hold and create a support-review
+   discrepancy. File markers, age thresholds, retry exhaustion, and caller
+   flags cannot establish settlement completeness.
+5. **Durable import idempotency and scheduled daily reconciliation:**
+   Settlement imports enforce size/row/schema validation before database writes
+   and deduplicate identical uploads via SHA-256 `ContentHash` + unique index
+   `(BillerId, FileDate, ContentHash)`, while corrected files create new
+   revisions without overwriting prior reports. An identical replay with open
+   `Unknown` discrepancies may append a report after another provider status
+   query; prior reports remain unchanged and no second settlement file or
+   financial transaction is created. Pure duplicate skips are persisted as
+   `SKIPPED_DUPLICATE` job runs. `DailyReconciliationWorker`
+   coordinates nightly per-biller runs via `RECONCILIATION_JOB_RUNS` atomic
+   leases and `ISettlementFileSource`, isolating per-biller failures and
+   handling missing files without inventing financial outcomes.
+6. **Audited Support/Admin Reconciliation APIs:** All reconciliation endpoints
+   enforce JWT roles (`Admin`, `Support`, `SupportEmployee`) plus persisted
+   `USERS` verification, require a reason and explicit non-financial decision
+   on manual discrepancy resolution, guard concurrent updates with `RowVersion`,
+   and emit atomic `AuditLogEntry` records.
 
 ## Consequences
 
-- Payment requests do not synchronously call notification providers or the
-  broker.
-- SQL Server and RabbitMQ outages do not silently discard already persisted
-  notification work; the worker retries broker connections and polls SQL.
-- Delivery is at least once, so real provider adapters should support
-  idempotency keys where available.
-- Automatic payment-event delivery uses mobile numbers for SMS, optional
-  customer email addresses, and customer IDs for push routing. Device-token
-  management is not part of the current customer model.
-- The accepted project scope uses simulated provider adapters and manual
-  settlement imports. Live provider integration and push-device token
-  management remain required before production delivery.
+- Financial transactions remain completely decoupled from notification
+  providers and RabbitMQ availability.
+- Multiple API replicas can run `NotificationWorker` and
+  `DailyReconciliationWorker` safely without duplicate notification claims,
+  duplicate settlement imports, or duplicate financial settlement under
+  concurrent retries/callbacks/reconciliation.
+- **External idempotency limitation:** RabbitMQ and lease-based SQL recovery
+  provide at-least-once delivery. Although `Notification.Id` is forwarded to
+  `INotificationSender`, if an external SMS/email/push provider does not
+  support idempotency keys and a worker crashes after the provider accepts the
+  request but before SQL Server records `DELIVERED`, a duplicate external
+  message can still be sent once the lease expires.
+- Simulated notification senders and `FileSystemSettlementFileSource` remain
+  replaceable infrastructure adapters; live telecom/push provider integrations
+  and SFTP/HTTPS settlement connectors can be plugged in via DI without
+  modifying domain or application logic.
 
 ## Alternatives considered
 
-- **Send notifications from the payment request:** rejected because provider
-  latency or failure could delay or interfere with payment completion.
-- **Publish only to RabbitMQ:** rejected because broker downtime between the
-  payment commit and publication could lose the event.
-- **Run reconciliation only as a scheduled job:** deferred because settlement
-  delivery and scheduling contracts are not defined; imports are currently
-  initiated through the API.
-
-## Review checklist
-
-- [x] Team review of the architecture decision.
-- [x] Confirm RabbitMQ, simulated delivery adapters, and manual settlement imports
-      as the scope for this project.
-- [ ] Select and configure production SMS, email, and push providers if live
-      delivery is required.
-- [x] Add optional customer email addresses for automatic email notifications.
-- [ ] Add device-token registration if real push-provider delivery is required.
-- [ ] Define scheduled imports only if the biller settlement contract requires
-      them.
+- **Send notifications inside the payment transaction:** Rejected — provider
+  latency or outages would delay or roll back financial settlement (violating
+  Hard Case 5).
+- **Publish only to RabbitMQ without a SQL `NOTIFICATIONS` outbox:** Rejected —
+  broker outages between payment commit and publish would silently lose
+  customer notifications.
+- **Split Notifications and Reconciliation into separate microservices:**
+  Rejected — adds unnecessary operational and distributed-transaction overhead
+  when the modular monolith already isolates modules cleanly behind interfaces
+  and durable SQL Server leases.
+- **Auto-refund any `Unknown` payment absent from a settlement file:**
+  Rejected — partial, delayed, or non-final settlement files could refund a
+  payment the biller actually processed, causing financial loss. Final markers
+  and elapsed time cannot prove completeness; only an exact, definitive
+  non-resubmitting provider status query can confirm nonpayment.
+- **Infinite RabbitMQ `BasicNack(requeue: true)` on consumer errors:**
+  Rejected — causes tight poison-message spin loops; replaced with explicit
+  bounded retries and a durable dead-letter queue (`paylink.notifications.dlq`).

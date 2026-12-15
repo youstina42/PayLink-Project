@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using PayLink.Api.Data;
+using PayLink.Api.Modules.AccountsAndWallet.Application.Interfaces;
 using PayLink.Api.Modules.BillerCatalog.Application.DTOs;
 using PayLink.Api.Modules.BillerCatalog.Application.Exceptions;
 using PayLink.Api.Modules.BillerCatalog.Application.Interfaces;
@@ -231,6 +232,15 @@ public sealed class BillerCatalogServiceTests
     public async Task Create_biller_save_failure_leaves_no_persisted_biller_or_initial_services()
     {
         var databaseName = $"BillerCatalogCreateFailure-{Guid.NewGuid():N}";
+        var setupOptions = new DbContextOptionsBuilder<PayLinkDbContext>()
+            .UseInMemoryDatabase(databaseName)
+            .Options;
+        await using (var setupContext = new PayLinkDbContext(setupOptions))
+        {
+            setupContext.Users.Add(CreateAdminUser(DefaultAdminUserId));
+            await setupContext.SaveChangesAsync();
+        }
+
         var options = new DbContextOptionsBuilder<PayLinkDbContext>()
             .UseInMemoryDatabase(databaseName)
             .AddInterceptors(new RejectingSaveChangesInterceptor())
@@ -239,7 +249,7 @@ public sealed class BillerCatalogServiceTests
         await using (var dbContext = new PayLinkDbContext(options))
         {
             var repository = new BillerCatalogRepository(dbContext);
-            var service = CreateService(repository);
+            var service = CreateService(repository, DefaultAdminUserId, "Admin");
 
             await Assert.ThrowsAsync<InvalidOperationException>(() =>
                 service.CreateBillerAsync(CreateBillerRequest()));
@@ -251,6 +261,7 @@ public sealed class BillerCatalogServiceTests
         await using var verificationContext = new PayLinkDbContext(verificationOptions);
         Assert.Empty(await verificationContext.Billers.ToListAsync());
         Assert.Empty(await verificationContext.BillerServices.ToListAsync());
+        Assert.Empty(await verificationContext.AuditLogEntries.ToListAsync());
     }
 
     [Theory]
@@ -353,15 +364,154 @@ public sealed class BillerCatalogServiceTests
     }
 
     [Fact]
-    public async Task Create_biller_with_inactive_status_still_saves_as_active()
+    public async Task Create_biller_with_inactive_status_persists_inactive_status()
     {
         var repository = new FakeBillerCatalogRepository();
         var service = CreateService(repository);
 
         var result = await service.CreateBillerAsync(CreateBillerRequest(status: "Inactive"));
 
-        Assert.Equal("Active", result.Status);
-        Assert.Equal("Active", Assert.Single(repository.Billers).Status);
+        Assert.Equal("Inactive", result.Status);
+        Assert.Equal("Inactive", Assert.Single(repository.Billers).Status);
+        Assert.Contains(repository.AuditLogEntries, entry =>
+            entry.Action == "BillerCreated" && entry.EntityId == result.Id);
+    }
+
+    [Fact]
+    public async Task Create_biller_normalizes_adapter_key_to_lowercase_and_writes_audit_entry()
+    {
+        var repository = new FakeBillerCatalogRepository();
+        var service = CreateService(repository);
+        var request = CreateBillerRequest(code: "ELEC", name: "ElectroCo");
+        request.AdapterKey = "  ElectroCo  ";
+
+        var result = await service.CreateBillerAsync(request);
+
+        Assert.Equal("electroco", result.AdapterKey);
+        Assert.Equal("electroco", Assert.Single(repository.Billers).AdapterKey);
+        var audit = Assert.Single(repository.AuditLogEntries, entry => entry.Action == "BillerCreated");
+        Assert.Equal(DefaultAdminUserId, audit.ActorUserId);
+        Assert.Equal("USER", audit.ActorType);
+        Assert.Equal(result.Id, audit.EntityId);
+    }
+
+    [Fact]
+    public async Task Create_replace_and_patch_biller_translate_save_time_code_conflict()
+    {
+        var createRepo = new FakeBillerCatalogRepository
+        {
+            SaveChangesException = new BillerCodeConflictException()
+        };
+        var createService = CreateService(createRepo);
+
+        await AssertFailureAsync(
+            () => createService.CreateBillerAsync(CreateBillerRequest(code: "DUP", name: "Duplicate")),
+            BillerCatalogErrorKind.Conflict,
+            "Biller code already exists.");
+
+        var replaceRepo = new FakeBillerCatalogRepository
+        {
+            SaveChangesException = new BillerCodeConflictException()
+        };
+        var existing = CreateBiller("Existing", code: "OLD");
+        replaceRepo.Billers.Add(existing);
+        var replaceService = CreateService(replaceRepo);
+
+        await AssertFailureAsync(
+            () => replaceService.ReplaceBillerAsync(existing.Id, new UpdateBillerRequest
+            {
+                Code = "NEWCODE",
+                Name = "Existing",
+                ServiceType = "Utility",
+                Protocol = "REST",
+                Status = "Active",
+                AdapterKey = "electroco"
+            }),
+            BillerCatalogErrorKind.Conflict,
+            "Another biller already uses this code.");
+
+        var patchRepo = new FakeBillerCatalogRepository
+        {
+            SaveChangesException = new BillerCodeConflictException()
+        };
+        var existingPatch = CreateBiller("PatchExisting", code: "OLD2");
+        patchRepo.Billers.Add(existingPatch);
+        var patchService = CreateService(patchRepo);
+
+        await AssertFailureAsync(
+            () => patchService.PatchBillerAsync(existingPatch.Id, new UpdateBillerRequest
+            {
+                Code = "NEWCODE2"
+            }),
+            BillerCatalogErrorKind.Conflict,
+            "Another biller already uses this code.");
+    }
+
+    [Fact]
+    public async Task Privileged_mutations_and_admin_listing_reject_unauthenticated_non_admin_and_forged_role_actors()
+    {
+        var repository = new FakeBillerCatalogRepository();
+        var customerId = Guid.NewGuid();
+        repository.Users.Add(new User
+        {
+            Id = customerId,
+            Name = "Persisted Customer",
+            Role = "Customer",
+            PasswordHash = "hash",
+            CreatedAt = DateTime.UtcNow
+        });
+
+        var anonymousService = CreateService(repository, null, null);
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+            anonymousService.CreateBillerAsync(CreateBillerRequest()));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+            anonymousService.GetAdminBillersAsync());
+
+        var customerService = CreateService(repository, customerId, "Customer");
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+            customerService.CreateBillerAsync(CreateBillerRequest()));
+
+        // Forged Admin role claim for a user whose persisted role is Customer must be rejected.
+        var forgedAdminService = CreateService(repository, customerId, "Admin");
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+            forgedAdminService.CreateBillerAsync(CreateBillerRequest()));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+            forgedAdminService.GetAdminBillersAsync());
+
+        Assert.Empty(repository.Billers);
+        Assert.Empty(repository.AuditLogEntries);
+    }
+
+    [Fact]
+    public async Task Customer_queries_hide_inactive_billers_and_services_while_admin_listing_returns_all()
+    {
+        var repository = new FakeBillerCatalogRepository();
+        var activeBiller = CreateBiller("Active Biller", "Active", code: "ACT");
+        var inactiveBiller = CreateBiller("Disabled Biller", "Inactive", code: "DIS");
+        var activeService = CreateServiceEntity(activeBiller.Id, "Active Service", "Active");
+        var inactiveService = CreateServiceEntity(activeBiller.Id, "Disabled Service", "Inactive");
+        repository.Billers.AddRange(activeBiller, inactiveBiller);
+        repository.Services.AddRange(activeService, inactiveService);
+        var service = CreateService(repository);
+
+        await AssertFailureAsync(
+            () => service.GetBillerAsync(inactiveBiller.Id),
+            BillerCatalogErrorKind.NotFound,
+            "Biller not found.");
+        await AssertFailureAsync(
+            () => service.GetBillerServicesAsync(inactiveBiller.Id),
+            BillerCatalogErrorKind.NotFound,
+            "Biller not found.");
+        await AssertFailureAsync(
+            () => service.GetBillerServiceAsync(activeBiller.Id, inactiveService.Id),
+            BillerCatalogErrorKind.NotFound,
+            "Service not found for this biller.");
+
+        var customerServices = await service.GetBillerServicesAsync(activeBiller.Id);
+        Assert.Equal([activeService.Id], customerServices.Select(item => item.Id));
+
+        var adminBillers = await service.GetAdminBillersAsync();
+        Assert.Equal(["Active Biller", "Disabled Biller"], adminBillers.Select(item => item.Name));
     }
 
     [Fact]
@@ -1235,8 +1385,40 @@ public sealed class BillerCatalogServiceTests
         Assert.Equal(["CustomerInputs cannot be null."], result.Errors);
     }
 
-    private static IBillerCatalogService CreateService(IBillerCatalogRepository repository) =>
-        new BillerCatalogService(repository, new CustomerInputValidator());
+    private static readonly Guid DefaultAdminUserId = Guid.Parse("11111111-1111-1111-1111-111111111111");
+
+    private static IBillerCatalogService CreateService(IBillerCatalogRepository repository)
+    {
+        if (repository is FakeBillerCatalogRepository fake &&
+            fake.Users.All(user => user.Id != DefaultAdminUserId))
+        {
+            fake.Users.Add(CreateAdminUser(DefaultAdminUserId));
+        }
+
+        return new BillerCatalogService(
+            repository,
+            new CustomerInputValidator(),
+            new StaticActorContext(DefaultAdminUserId, "Admin"));
+    }
+
+    private static IBillerCatalogService CreateService(
+        IBillerCatalogRepository repository,
+        Guid? actorUserId,
+        string? actorRole) =>
+        new BillerCatalogService(
+            repository,
+            new CustomerInputValidator(),
+            new StaticActorContext(actorUserId, actorRole));
+
+    private static User CreateAdminUser(Guid userId) =>
+        new()
+        {
+            Id = userId,
+            Name = "Catalog Test Admin",
+            Role = "Admin",
+            PasswordHash = "test-hash",
+            CreatedAt = DateTime.UtcNow
+        };
 
     private static async Task AssertFailureAsync(
         Func<Task> operation,
@@ -1319,6 +1501,10 @@ public sealed class BillerCatalogServiceTests
         public List<BillerService> Services { get; } = [];
 
         public List<RequiredField> RequiredFields { get; } = [];
+
+        public List<User> Users { get; } = [];
+
+        public List<AuditLogEntry> AuditLogEntries { get; } = [];
 
         public int SaveChangesCount { get; private set; }
 
@@ -1426,7 +1612,14 @@ public sealed class BillerCatalogServiceTests
 
         public void Add(RequiredField field) => RequiredFields.Add(field);
 
+        public void Add(AuditLogEntry auditLogEntry) => AuditLogEntries.Add(auditLogEntry);
+
         public void Remove(RequiredField field) => RequiredFields.Remove(field);
+
+        public Task<User?> GetUserAsync(
+            Guid userId,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult(Users.SingleOrDefault(user => user.Id == userId));
 
         public Task SaveChangesAsync(CancellationToken cancellationToken = default)
         {
@@ -1438,6 +1631,16 @@ public sealed class BillerCatalogServiceTests
 
             return Task.CompletedTask;
         }
+    }
+
+    private sealed class StaticActorContext(Guid? userId, string? role)
+        : IAccountsAndWalletActorContext
+    {
+        public Guid? UserId => userId;
+
+        public string? Role => role;
+
+        public bool IsAuthenticated => userId.HasValue && !string.IsNullOrWhiteSpace(role);
     }
 
     private sealed class RejectingSaveChangesInterceptor : SaveChangesInterceptor

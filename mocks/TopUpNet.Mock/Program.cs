@@ -43,7 +43,7 @@ app.MapPost("/api/v1/topups", async (HttpContext context, IHttpClientFactory cli
     var callbackStatus = app.Configuration["CALLBACK_STATUS"] ?? "success";
     var callbackEvent = new
     {
-        eventId = app.Configuration["CALLBACK_EVENT_ID"] ?? "topup-event-1",
+        eventId = app.Configuration["CALLBACK_EVENT_ID"] ?? $"topup-event-{clientReference}",
         clientReference,
         providerReference,
         status = callbackStatus,
@@ -51,7 +51,13 @@ app.MapPost("/api/v1/topups", async (HttpContext context, IHttpClientFactory cli
         errorCode = callbackStatus == "failed" ? "MOCK_FAILED" : null,
         message = callbackStatus == "failed" ? "Mock top-up failed" : "Mock top-up succeeded"
     };
-    var storedCallback = new StoredCallback(callbackEvent, requestedCallbackUrl);
+    var storedCallback = new StoredCallback(
+        callbackEvent,
+        requestedCallbackUrl,
+        providerReference,
+        callbackStatus == "failed" ? "failed" : "succeeded",
+        callbackStatus == "failed" ? "MOCK_FAILED" : null,
+        callbackStatus == "failed" ? "Mock top-up failed" : "Mock top-up succeeded");
     events[clientReference] = storedCallback;
     _ = Task.Run(async () =>
     {
@@ -63,6 +69,38 @@ app.MapPost("/api/v1/topups", async (HttpContext context, IHttpClientFactory cli
         storedCallback.Completion.TrySetResult(delivery);
     });
     return Results.Json(new { status = "accepted", clientReference, providerReference }, statusCode: 202);
+});
+app.MapGet("/api/v1/topups/{clientReference}", async (string clientReference, HttpContext context) =>
+{
+    if (scenario == "timeout") await Task.Delay(Math.Max(delay, 15_000), context.RequestAborted);
+    else if (delay > 0) await Task.Delay(delay, context.RequestAborted);
+    if (scenario == "connection-failure")
+    {
+        context.Abort();
+        return Results.StatusCode(503);
+    }
+    if (scenario == "malformed") return Results.Text("{", "application/json", statusCode: 200);
+    if (!events.TryGetValue(clientReference, out var stored))
+        return Results.NotFound();
+    if (scenario == "pending")
+    {
+        return Results.Json(new
+        {
+            status = "pending",
+            clientReference,
+            providerReference = stored.ProviderReference,
+            errorCode = (string?)null,
+            message = "Mock top-up is still processing"
+        });
+    }
+    return Results.Json(new
+    {
+        status = stored.FinalStatus,
+        clientReference,
+        providerReference = stored.ProviderReference,
+        errorCode = stored.ErrorCode,
+        message = stored.Message
+    });
 });
 app.MapGet("/mock/callbacks/{clientReference}/status", (string clientReference) =>
 {
@@ -138,10 +176,20 @@ static async Task<CallbackDeliveryResult> DeliverCallbackAsync(
     return new CallbackDeliveryResult(responseStatusCodes, null);
 }
 
-sealed class StoredCallback(object payload, string callbackUrl)
+sealed class StoredCallback(
+    object payload,
+    string callbackUrl,
+    string providerReference,
+    string finalStatus,
+    string? errorCode,
+    string? message)
 {
     public object Payload { get; } = payload;
     public string CallbackUrl { get; } = callbackUrl;
+    public string ProviderReference { get; } = providerReference;
+    public string FinalStatus { get; } = finalStatus;
+    public string? ErrorCode { get; } = errorCode;
+    public string? Message { get; } = message;
     public TaskCompletionSource<CallbackDeliveryResult> Completion { get; } =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
 }

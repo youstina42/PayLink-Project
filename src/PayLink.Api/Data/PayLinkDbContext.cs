@@ -1,12 +1,45 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Metadata;
 
 namespace PayLink.Api.Data;
 
 public class PayLinkDbContext : DbContext
 {
+    private static long _inMemoryHistorySequence;
+
     public PayLinkDbContext(DbContextOptions<PayLinkDbContext> options)
         : base(options)
     {
+    }
+
+    public override int SaveChanges(bool acceptAllChangesOnSuccess)
+    {
+        AssignInMemoryHistorySequences();
+        return base.SaveChanges(acceptAllChangesOnSuccess);
+    }
+
+    public override Task<int> SaveChangesAsync(
+        bool acceptAllChangesOnSuccess,
+        CancellationToken cancellationToken = default)
+    {
+        AssignInMemoryHistorySequences();
+        return base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
+    }
+
+    private void AssignInMemoryHistorySequences()
+    {
+        if (Database.IsRelational())
+        {
+            return;
+        }
+
+        foreach (var entry in ChangeTracker.Entries<PaymentHistoryEvent>())
+        {
+            if (entry.State == EntityState.Added && entry.Entity.SequenceNumber is null)
+            {
+                entry.Entity.SequenceNumber = Interlocked.Increment(ref _inMemoryHistorySequence);
+            }
+        }
     }
 
     // Tables
@@ -40,6 +73,7 @@ public class PayLinkDbContext : DbContext
     public DbSet<SettlementRow> SettlementRows => Set<SettlementRow>();
     public DbSet<ReconciliationReport> ReconciliationReports => Set<ReconciliationReport>();
     public DbSet<ReconciliationDifference> ReconciliationDifferences => Set<ReconciliationDifference>();
+    public DbSet<ReconciliationJobRun> ReconciliationJobRuns => Set<ReconciliationJobRun>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -76,6 +110,7 @@ public class PayLinkDbContext : DbContext
         modelBuilder.Entity<SettlementRow>().ToTable("SETTLEMENT_ROWS");
         modelBuilder.Entity<ReconciliationReport>().ToTable("RECONCILIATION_REPORTS");
         modelBuilder.Entity<ReconciliationDifference>().ToTable("RECONCILIATION_DIFFERENCES");
+        modelBuilder.Entity<ReconciliationJobRun>().ToTable("RECONCILIATION_JOB_RUNS");
 
         // Primary keys
         modelBuilder.Entity<Customer>().HasKey(x => x.UserId);
@@ -227,6 +262,10 @@ public class PayLinkDbContext : DbContext
             .IsUnique();
 
         modelBuilder.Entity<Payment>()
+            .Property(x => x.ProviderReference)
+            .HasMaxLength(128);
+
+        modelBuilder.Entity<Payment>()
             .HasOne<Customer>()
             .WithMany()
             .HasForeignKey(x => x.CustomerId);
@@ -298,10 +337,23 @@ public class PayLinkDbContext : DbContext
             .HasForeignKey<IdempotencyKey>(x => x.PaymentId);
 
         // Payment history and retries
+        modelBuilder.HasSequence<long>("PaymentHistorySequence")
+            .StartsAt(1L)
+            .IncrementsBy(1);
+
         modelBuilder.Entity<PaymentHistoryEvent>()
             .HasOne<Payment>()
             .WithMany()
             .HasForeignKey(x => x.PaymentId);
+
+        modelBuilder.Entity<PaymentHistoryEvent>()
+            .Property(x => x.SequenceNumber)
+            .ValueGeneratedOnAdd()
+            .HasDefaultValueSql("NEXT VALUE FOR [PaymentHistorySequence]")
+            .Metadata.SetAfterSaveBehavior(PropertySaveBehavior.Ignore);
+
+        modelBuilder.Entity<PaymentHistoryEvent>()
+            .HasIndex(x => new { x.PaymentId, x.SequenceNumber });
 
         modelBuilder.Entity<RetryAttempt>()
             .HasOne<Payment>()
@@ -325,6 +377,11 @@ public class PayLinkDbContext : DbContext
             .HasOne<Payment>()
             .WithMany()
             .HasForeignKey(x => x.PaymentId);
+
+        modelBuilder.Entity<RefundRequest>()
+            .HasIndex(x => x.PaymentId)
+            .IsUnique()
+            .HasFilter("[Status] IN ('PENDING', 'APPROVED')");
 
         modelBuilder.Entity<RefundRequest>()
             .HasOne<Customer>()
@@ -360,9 +417,16 @@ public class PayLinkDbContext : DbContext
             .IsRequired(false);
 
         modelBuilder.Entity<Notification>()
+            .Property(x => x.ClaimOwner)
+            .HasMaxLength(128);
+
+        modelBuilder.Entity<Notification>()
             .HasIndex(x => new { x.PaymentHistoryEventId, x.ChannelCode })
             .IsUnique()
             .HasFilter("[PaymentHistoryEventId] IS NOT NULL");
+
+        modelBuilder.Entity<Notification>()
+            .HasIndex(x => new { x.Status, x.NextAttemptAt, x.ClaimedUntil });
 
         // Audit log
         modelBuilder.Entity<AuditLogEntry>()
@@ -372,9 +436,42 @@ public class PayLinkDbContext : DbContext
 
         // Settlement and reconciliation
         modelBuilder.Entity<SettlementFile>()
+            .Property(x => x.ContentHash)
+            .HasMaxLength(64);
+
+        modelBuilder.Entity<SettlementFile>()
+            .Property(x => x.Currency)
+            .HasMaxLength(16)
+            .HasDefaultValue("EGP");
+
+        modelBuilder.Entity<SettlementFile>()
+            .Property(x => x.RevisionNumber)
+            .HasDefaultValue(1);
+
+        modelBuilder.Entity<SettlementFile>()
             .HasOne<Biller>()
             .WithMany()
             .HasForeignKey(x => x.BillerId);
+
+        modelBuilder.Entity<SettlementFile>()
+            .HasOne<User>()
+            .WithMany()
+            .HasForeignKey(x => x.ImportedByUserId)
+            .IsRequired(false);
+
+        modelBuilder.Entity<SettlementFile>()
+            .HasIndex(x => new { x.BillerId, x.FileDate, x.ContentHash })
+            .IsUnique()
+            .HasFilter("[ContentHash] IS NOT NULL");
+
+        modelBuilder.Entity<SettlementRow>()
+            .Property(x => x.ProviderReference)
+            .HasMaxLength(128);
+
+        modelBuilder.Entity<SettlementRow>()
+            .Property(x => x.Currency)
+            .HasMaxLength(16)
+            .HasDefaultValue("EGP");
 
         modelBuilder.Entity<SettlementRow>()
             .HasOne<SettlementFile>()
@@ -387,6 +484,18 @@ public class PayLinkDbContext : DbContext
             .HasForeignKey(x => x.SettlementFileId);
 
         modelBuilder.Entity<ReconciliationDifference>()
+            .Property(x => x.ResolutionDecision)
+            .HasMaxLength(64);
+
+        modelBuilder.Entity<ReconciliationDifference>()
+            .Property(x => x.ResolutionReason)
+            .HasMaxLength(1000);
+
+        modelBuilder.Entity<ReconciliationDifference>()
+            .Property(x => x.RowVersion)
+            .IsRowVersion();
+
+        modelBuilder.Entity<ReconciliationDifference>()
             .HasOne<ReconciliationReport>()
             .WithMany()
             .HasForeignKey(x => x.ReportId);
@@ -396,6 +505,48 @@ public class PayLinkDbContext : DbContext
             .WithMany()
             .HasForeignKey(x => x.PaymentId)
             .IsRequired(false);
+
+        modelBuilder.Entity<ReconciliationDifference>()
+            .HasOne<User>()
+            .WithMany()
+            .HasForeignKey(x => x.ResolvedByUserId)
+            .IsRequired(false);
+
+        modelBuilder.Entity<ReconciliationJobRun>()
+            .Property(x => x.Status)
+            .HasMaxLength(32);
+
+        modelBuilder.Entity<ReconciliationJobRun>()
+            .Property(x => x.ClaimOwner)
+            .HasMaxLength(128);
+
+        modelBuilder.Entity<ReconciliationJobRun>()
+            .Property(x => x.LastError)
+            .HasMaxLength(1000);
+
+        modelBuilder.Entity<ReconciliationJobRun>()
+            .HasOne<Biller>()
+            .WithMany()
+            .HasForeignKey(x => x.BillerId);
+
+        modelBuilder.Entity<ReconciliationJobRun>()
+            .HasOne<SettlementFile>()
+            .WithMany()
+            .HasForeignKey(x => x.SettlementFileId)
+            .IsRequired(false);
+
+        modelBuilder.Entity<ReconciliationJobRun>()
+            .HasOne<ReconciliationReport>()
+            .WithMany()
+            .HasForeignKey(x => x.ReportId)
+            .IsRequired(false);
+
+        modelBuilder.Entity<ReconciliationJobRun>()
+            .HasIndex(x => new { x.BillerId, x.ReportDate })
+            .IsUnique();
+
+        modelBuilder.Entity<ReconciliationJobRun>()
+            .HasIndex(x => new { x.Status, x.NextAttemptAt, x.ClaimedUntil });
 
         // Decimal precision for all monetary/decimal values
         foreach (var entity in modelBuilder.Model.GetEntityTypes())

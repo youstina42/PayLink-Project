@@ -60,6 +60,21 @@ public sealed class PaymentRetryWorker : BackgroundService
                             attemptId);
                     }
                 }
+
+                try
+                {
+                    await retryExecutor.RepairPendingAgentCommissionsAsync(stoppingToken);
+                }
+                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+                {
+                    break;
+                }
+                catch (Exception exception)
+                {
+                    _logger.LogError(
+                        exception,
+                        "Error recovering pending agent commissions for completed payments.");
+                }
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
@@ -70,7 +85,7 @@ public sealed class PaymentRetryWorker : BackgroundService
                 _logger.LogError(exception, "Error processing due payment retries.");
             }
 
-            await Task.Delay(PollInterval, stoppingToken);
+            await Task.Delay(PollInterval, _timeProvider, stoppingToken);
         }
     }
 }

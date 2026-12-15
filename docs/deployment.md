@@ -28,6 +28,11 @@ ELECTROCO_SIGNING_SECRET=<private random signing secret of at least 32 bytes>
 
 Set the file to owner-readable only (for example, `chmod 600 /opt/paylink/.env`). Do not put these runtime application secrets in GitHub Actions; deployment uses SSH and reads them from the VM. The workflow keeps the SQL Server and RabbitMQ named volumes across releases and does not remove volumes when rolling back.
 
+Optional operational settings can be overridden via environment variables (using `__` nesting) or `appsettings.json` without redeploying code:
+
+- `Notifications__MaxRetries` (default `3`), `Notifications__RetryDelayMinutes__0..2` (default `1, 2, 4`), `Notifications__ClaimLeaseSeconds` (default `120`), `Notifications__PollIntervalSeconds` (default `10`), `Notifications__RabbitMqConsumerMaxTransientRetries` (default `3`).
+- `Reconciliation__Enabled` (default `true`), `Reconciliation__DailyRunHourUtc` (default `2`), `Reconciliation__PollIntervalSeconds` (default `60`), `Reconciliation__MaxJobRetries` (default `3`), `Reconciliation__ClaimLeaseMinutes` (default `5`), `Reconciliation__SettlementDirectory` (optional path for automated daily CSV pickup), `Reconciliation__MaxSettlementFileBytes` (default `5242880`), `Reconciliation__MaxSettlementRows` (default `100000`). Settlement file markers, file age, and closed periods do not establish completeness or authorize refunds; reconciliation requires a definitive non-resubmitting provider status query for each `Unknown` payment.
+
 Compose binds the API, database, RabbitMQ, and mock-provider ports to `127.0.0.1`. The API health check is `http://127.0.0.1:8080/health`. Put a TLS-terminating reverse proxy in front of the API if external access is needed; do not expose SQL Server, RabbitMQ, or mock-provider ports publicly.
 
 ## GitHub Actions secrets

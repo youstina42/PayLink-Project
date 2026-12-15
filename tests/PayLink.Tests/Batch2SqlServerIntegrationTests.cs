@@ -449,6 +449,8 @@ public sealed class Batch2SqlServerIntegrationTests
         public bool CanHandle(string candidate) => string.Equals(candidate, adapterKey, StringComparison.OrdinalIgnoreCase);
         public Task<BillerDispatchResult> SendAsync(BillerDispatchRequest request, CancellationToken cancellationToken = default) =>
             Task.FromResult(BillerDispatchResult.Pending("Accepted", providerRef));
+        public Task<BillerDispatchResult> QueryStatusAsync(BillerDispatchRequest request, CancellationToken cancellationToken = default) =>
+            Task.FromResult(BillerDispatchResult.Pending("Still processing", providerRef));
     }
 
     private sealed class StaticSuccessAdapter(string adapterKey) : PaymentAdapterInterface
@@ -456,5 +458,7 @@ public sealed class Batch2SqlServerIntegrationTests
         public bool CanHandle(string candidate) => string.Equals(candidate, adapterKey, StringComparison.OrdinalIgnoreCase);
         public Task<BillerDispatchResult> SendAsync(BillerDispatchRequest request, CancellationToken cancellationToken = default) =>
             Task.FromResult(BillerDispatchResult.Succeeded($"SQL-{request.Reference}", "OK"));
+        public Task<BillerDispatchResult> QueryStatusAsync(BillerDispatchRequest request, CancellationToken cancellationToken = default) =>
+            Task.FromResult(BillerDispatchResult.Succeeded($"SQL-{request.Reference}", "Confirmed"));
     }
 }

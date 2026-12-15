@@ -44,6 +44,26 @@ public sealed record BillerDispatchResult(
     string? Message,
     string? RawResponse)
 {
+    public bool IsDefinitiveFailure
+    {
+        get
+        {
+            if (Status != BillerDispatchStatus.Failed || string.IsNullOrWhiteSpace(ErrorCode))
+            {
+                return false;
+            }
+
+            var normalizedStatusText = $"{ErrorCode} {Message}"
+                .Replace("_", string.Empty, StringComparison.Ordinal)
+                .Replace("-", string.Empty, StringComparison.Ordinal)
+                .Replace(" ", string.Empty, StringComparison.Ordinal)
+                .ToUpperInvariant();
+
+            return !normalizedStatusText.Contains("NOTFOUND", StringComparison.Ordinal) &&
+                   !normalizedStatusText.Contains("404", StringComparison.Ordinal);
+        }
+    }
+
     public static BillerDispatchResult Succeeded(string? providerReference, string? message = null) =>
         new(BillerDispatchStatus.Succeeded, providerReference, null, message, message);
 

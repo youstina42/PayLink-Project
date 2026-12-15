@@ -25,5 +25,7 @@ public interface IBillerAdapter
     Task<BillerDispatchResult> QueryStatusAsync(
         BillerDispatchRequest request,
         CancellationToken cancellationToken = default) =>
-        SendAsync(request, cancellationToken);
+        Task.FromResult(BillerDispatchResult.Unknown(
+            "STATUS_QUERY_NOT_SUPPORTED",
+            "This biller adapter does not support payment status queries."));
 }

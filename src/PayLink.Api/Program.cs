@@ -19,6 +19,7 @@ using PayLink.Api.Modules.FeesAndCommissions.Application.Services;
 using PayLink.Api.Modules.FeesAndCommissions.Domain;
 using PayLink.Api.Modules.FeesAndCommissions.Infrastructure.Persistence;
 using PayLink.Api.Modules.FeesAndCommissions.Presentation;
+using PayLink.Api.Modules.Notifications.Application.Configuration;
 using PayLink.Api.Modules.Notifications.Application.Interfaces;
 using PayLink.Api.Modules.Notifications.Application.Services;
 using PayLink.Api.Modules.Notifications.Infrastructure.Background;
@@ -32,8 +33,11 @@ using PayLink.Api.Modules.Payments.Application.Services.FraudChecks;
 using PayLink.Api.Modules.Payments.Infrastructure.Background;
 using PayLink.Api.Modules.Payments.Infrastructure.Billers;
 using PayLink.Api.Modules.Payments.Infrastructure.Security;
+using PayLink.Api.Modules.Reconciliation.Application.Configuration;
 using PayLink.Api.Modules.Reconciliation.Application.Interfaces;
 using PayLink.Api.Modules.Reconciliation.Application.Services;
+using PayLink.Api.Modules.Reconciliation.Infrastructure;
+using PayLink.Api.Modules.Reconciliation.Infrastructure.Background;
 using PayLink.Api.Modules.Reconciliation.Presentation;
 
 var app = Program.BuildApplication(args);
@@ -100,6 +104,8 @@ public partial class Program
         builder.Services.AddScoped<InitialFeeRuleProvisioner>();
 
         // Notifications
+        builder.Services.Configure<NotificationsOptions>(
+            builder.Configuration.GetSection(NotificationsOptions.SectionName));
         builder.Services.AddScoped<INotificationService, NotificationService>();
         builder.Services.AddSingleton<INotificationQueue, RabbitMqNotificationQueue>();
         builder.Services.AddScoped<PaymentNotificationObserver>();
@@ -114,7 +120,13 @@ public partial class Program
         builder.Services.AddScoped<IFeeCalculationStrategy, PromotionalFeeStrategy>();
 
         // Reconciliation
+        builder.Services.Configure<ReconciliationOptions>(
+            builder.Configuration.GetSection(ReconciliationOptions.SectionName));
+        builder.Services.AddScoped<IPaymentReconciliationSettlementService, PaymentReconciliationSettlementService>();
+        builder.Services.AddSingleton<ISettlementFileSource, FileSystemSettlementFileSource>();
         builder.Services.AddScoped<IReconciliationService, ReconciliationService>();
+        builder.Services.AddScoped<DailyReconciliationJobService>();
+        builder.Services.AddHostedService<DailyReconciliationWorker>();
 
         // Payment fraud checks (Chain of Responsibility). Order is enforced by FraudCheckChain.
         builder.Services.AddScoped<IFraudCheck, BlockedAccountFraudCheck>();

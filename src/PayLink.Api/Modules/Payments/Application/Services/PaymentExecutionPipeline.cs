@@ -322,6 +322,16 @@ public sealed class PaymentExecutionPipeline : IPaymentExecutionPipeline, IPayme
             result = BillerDispatchResult.Unknown("BILLER_RETRY_ERROR", exception.Message);
         }
 
+        if (result.Status == BillerDispatchStatus.Failed && !result.IsDefinitiveFailure)
+        {
+            result = result with
+            {
+                Status = BillerDispatchStatus.Unknown,
+                ErrorCode = result.ErrorCode ?? "BILLER_FAILURE_UNCONFIRMED",
+                Message = result.Message ?? "The provider did not definitively confirm the payment failure."
+            };
+        }
+
         if (!await IsRetryClaimOwnerAsync(attempt.Id, claim.Token, leaseToken))
         {
             return;

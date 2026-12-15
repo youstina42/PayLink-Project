@@ -8,8 +8,7 @@ public sealed class SmsNotificationSender : INotificationSender
 {
     private readonly ILogger<SmsNotificationSender> _logger;
 
-    public SmsNotificationSender(
-        ILogger<SmsNotificationSender> logger)
+    public SmsNotificationSender(ILogger<SmsNotificationSender> logger)
     {
         _logger = logger;
     }
@@ -19,12 +18,19 @@ public sealed class SmsNotificationSender : INotificationSender
     public Task SendAsync(
         string recipient,
         string message,
+        CancellationToken cancellationToken = default) =>
+        SendAsync(recipient, message, string.Empty, cancellationToken);
+
+    public Task SendAsync(
+        string recipient,
+        string message,
+        string idempotencyKey,
         CancellationToken cancellationToken = default)
     {
         _logger.LogInformation(
-            "SMS notification simulated for {Recipient}: {Message}",
-            recipient,
-            message);
+            "SMS notification simulated (idempotencyKey={IdempotencyKey}, length={Length}).",
+            idempotencyKey,
+            message.Length);
 
         return Task.CompletedTask;
     }
@@ -34,8 +40,7 @@ public sealed class EmailNotificationSender : INotificationSender
 {
     private readonly ILogger<EmailNotificationSender> _logger;
 
-    public EmailNotificationSender(
-        ILogger<EmailNotificationSender> logger)
+    public EmailNotificationSender(ILogger<EmailNotificationSender> logger)
     {
         _logger = logger;
     }
@@ -45,12 +50,19 @@ public sealed class EmailNotificationSender : INotificationSender
     public Task SendAsync(
         string recipient,
         string message,
+        CancellationToken cancellationToken = default) =>
+        SendAsync(recipient, message, string.Empty, cancellationToken);
+
+    public Task SendAsync(
+        string recipient,
+        string message,
+        string idempotencyKey,
         CancellationToken cancellationToken = default)
     {
         _logger.LogInformation(
-            "Email notification simulated for {Recipient}: {Message}",
-            recipient,
-            message);
+            "Email notification simulated (idempotencyKey={IdempotencyKey}, length={Length}).",
+            idempotencyKey,
+            message.Length);
 
         return Task.CompletedTask;
     }
@@ -60,8 +72,7 @@ public sealed class PushNotificationSender : INotificationSender
 {
     private readonly ILogger<PushNotificationSender> _logger;
 
-    public PushNotificationSender(
-        ILogger<PushNotificationSender> logger)
+    public PushNotificationSender(ILogger<PushNotificationSender> logger)
     {
         _logger = logger;
     }
@@ -71,12 +82,19 @@ public sealed class PushNotificationSender : INotificationSender
     public Task SendAsync(
         string recipient,
         string message,
+        CancellationToken cancellationToken = default) =>
+        SendAsync(recipient, message, string.Empty, cancellationToken);
+
+    public Task SendAsync(
+        string recipient,
+        string message,
+        string idempotencyKey,
         CancellationToken cancellationToken = default)
     {
         _logger.LogInformation(
-            "Push notification simulated for {Recipient}: {Message}",
-            recipient,
-            message);
+            "Push notification simulated (idempotencyKey={IdempotencyKey}, length={Length}).",
+            idempotencyKey,
+            message.Length);
 
         return Task.CompletedTask;
     }

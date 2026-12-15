@@ -1,6 +1,4 @@
-
 using PayLink.Api.Modules.Notifications.Application.DTOs;
-using PayLink.Api.Modules.Notifications.Domain;
 
 namespace PayLink.Api.Modules.Notifications.Application.Interfaces;
 
@@ -24,5 +22,9 @@ public interface INotificationService
         CancellationToken cancellationToken = default);
 
     Task ProcessPendingAsync(
+        CancellationToken cancellationToken = default);
+
+    Task<bool> ProcessNotificationByIdAsync(
+        Guid notificationId,
         CancellationToken cancellationToken = default);
 }

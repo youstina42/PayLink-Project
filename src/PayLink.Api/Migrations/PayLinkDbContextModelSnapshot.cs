@@ -550,12 +550,22 @@ namespace PayLink.Api.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uniqueidentifier");
 
+                    b.Property<int>("AttemptCount")
+                        .HasColumnType("int");
+
                     b.Property<string>("Channel")
                         .IsRequired()
                         .HasColumnType("nvarchar(max)");
 
                     b.Property<int>("ChannelCode")
                         .HasColumnType("int");
+
+                    b.Property<string>("ClaimOwner")
+                        .HasMaxLength(128)
+                        .HasColumnType("nvarchar(128)");
+
+                    b.Property<DateTime?>("ClaimedUntil")
+                        .HasColumnType("datetime2");
 
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("datetime2");
@@ -591,7 +601,7 @@ namespace PayLink.Api.Migrations
 
                     b.Property<string>("Status")
                         .IsRequired()
-                        .HasColumnType("nvarchar(max)");
+                        .HasColumnType("nvarchar(450)");
 
                     b.Property<string>("TemplateKey")
                         .IsRequired()
@@ -606,6 +616,8 @@ namespace PayLink.Api.Migrations
                     b.HasIndex("PaymentHistoryEventId", "ChannelCode")
                         .IsUnique()
                         .HasFilter("[PaymentHistoryEventId] IS NOT NULL");
+
+                    b.HasIndex("Status", "NextAttemptAt", "ClaimedUntil");
 
                     b.ToTable("NOTIFICATIONS", (string)null);
                 });
@@ -774,6 +786,9 @@ namespace PayLink.Api.Migrations
                         .IsRequired()
                         .HasColumnType("nvarchar(max)");
 
+                    b.Property<string>("EvidenceJson")
+                        .HasColumnType("nvarchar(max)");
+
                     b.Property<decimal?>("PayLinkAmount")
                         .HasPrecision(18, 2)
                         .HasColumnType("decimal(18,2)");
@@ -792,8 +807,28 @@ namespace PayLink.Api.Migrations
                     b.Property<Guid>("ReportId")
                         .HasColumnType("uniqueidentifier");
 
+                    b.Property<string>("ResolutionDecision")
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<string>("ResolutionReason")
+                        .HasMaxLength(1000)
+                        .HasColumnType("nvarchar(1000)");
+
                     b.Property<bool>("Resolved")
                         .HasColumnType("bit");
+
+                    b.Property<DateTime?>("ResolvedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<Guid?>("ResolvedByUserId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<byte[]>("RowVersion")
+                        .IsConcurrencyToken()
+                        .IsRequired()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("rowversion");
 
                     b.Property<decimal?>("SettlementAmount")
                         .HasPrecision(18, 2)
@@ -809,7 +844,75 @@ namespace PayLink.Api.Migrations
 
                     b.HasIndex("ReportId");
 
+                    b.HasIndex("ResolvedByUserId");
+
                     b.ToTable("RECONCILIATION_DIFFERENCES", (string)null);
+                });
+
+            modelBuilder.Entity("PayLink.Api.Data.ReconciliationJobRun", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<int>("AttemptCount")
+                        .HasColumnType("int");
+
+                    b.Property<Guid>("BillerId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("ClaimOwner")
+                        .HasMaxLength(128)
+                        .HasColumnType("nvarchar(128)");
+
+                    b.Property<DateTime?>("ClaimedUntil")
+                        .HasColumnType("datetime2");
+
+                    b.Property<DateTime?>("CompletedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("LastError")
+                        .HasMaxLength(1000)
+                        .HasColumnType("nvarchar(1000)");
+
+                    b.Property<DateTime?>("NextAttemptAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<DateOnly>("ReportDate")
+                        .HasColumnType("date");
+
+                    b.Property<Guid?>("ReportId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid?>("SettlementFileId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTime?>("StartedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("nvarchar(32)");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("datetime2");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ReportId");
+
+                    b.HasIndex("SettlementFileId");
+
+                    b.HasIndex("BillerId", "ReportDate")
+                        .IsUnique();
+
+                    b.HasIndex("Status", "NextAttemptAt", "ClaimedUntil");
+
+                    b.ToTable("RECONCILIATION_JOB_RUNS", (string)null);
                 });
 
             modelBuilder.Entity("PayLink.Api.Data.ReconciliationReport", b =>
@@ -821,14 +924,23 @@ namespace PayLink.Api.Migrations
                     b.Property<DateTime>("GeneratedAt")
                         .HasColumnType("datetime2");
 
+                    b.Property<int>("MatchedCount")
+                        .HasColumnType("int");
+
                     b.Property<bool>("NoDifferences")
                         .HasColumnType("bit");
 
                     b.Property<DateOnly>("ReportDate")
                         .HasColumnType("date");
 
+                    b.Property<int>("ResolvedUnknownCount")
+                        .HasColumnType("int");
+
                     b.Property<Guid>("SettlementFileId")
                         .HasColumnType("uniqueidentifier");
+
+                    b.Property<int>("TotalSettlementRows")
+                        .HasColumnType("int");
 
                     b.HasKey("Id");
 
@@ -941,15 +1053,41 @@ namespace PayLink.Api.Migrations
                     b.Property<Guid>("BillerId")
                         .HasColumnType("uniqueidentifier");
 
+                    b.Property<string>("ContentHash")
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<string>("Currency")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)")
+                        .HasDefaultValue("EGP");
+
                     b.Property<DateOnly>("FileDate")
                         .HasColumnType("date");
 
                     b.Property<DateTime>("ImportedAt")
                         .HasColumnType("datetime2");
 
+                    b.Property<Guid?>("ImportedByUserId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<bool>("IsAuthoritativeFinal")
+                        .HasColumnType("bit");
+
+                    b.Property<int>("RevisionNumber")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int")
+                        .HasDefaultValue(1);
+
                     b.HasKey("Id");
 
-                    b.HasIndex("BillerId");
+                    b.HasIndex("ImportedByUserId");
+
+                    b.HasIndex("BillerId", "FileDate", "ContentHash")
+                        .IsUnique()
+                        .HasFilter("[ContentHash] IS NOT NULL");
 
                     b.ToTable("SETTLEMENT_FILES", (string)null);
                 });
@@ -963,6 +1101,17 @@ namespace PayLink.Api.Migrations
                     b.Property<decimal>("Amount")
                         .HasPrecision(18, 2)
                         .HasColumnType("decimal(18,2)");
+
+                    b.Property<string>("Currency")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)")
+                        .HasDefaultValue("EGP");
+
+                    b.Property<string>("ProviderReference")
+                        .HasMaxLength(128)
+                        .HasColumnType("nvarchar(128)");
 
                     b.Property<string>("Reference")
                         .IsRequired()
@@ -1315,6 +1464,30 @@ namespace PayLink.Api.Migrations
                         .HasForeignKey("ReportId")
                         .OnDelete(DeleteBehavior.NoAction)
                         .IsRequired();
+
+                    b.HasOne("PayLink.Api.Data.User", null)
+                        .WithMany()
+                        .HasForeignKey("ResolvedByUserId")
+                        .OnDelete(DeleteBehavior.NoAction);
+                });
+
+            modelBuilder.Entity("PayLink.Api.Data.ReconciliationJobRun", b =>
+                {
+                    b.HasOne("PayLink.Api.Data.Biller", null)
+                        .WithMany()
+                        .HasForeignKey("BillerId")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .IsRequired();
+
+                    b.HasOne("PayLink.Api.Data.ReconciliationReport", null)
+                        .WithMany()
+                        .HasForeignKey("ReportId")
+                        .OnDelete(DeleteBehavior.NoAction);
+
+                    b.HasOne("PayLink.Api.Data.SettlementFile", null)
+                        .WithMany()
+                        .HasForeignKey("SettlementFileId")
+                        .OnDelete(DeleteBehavior.NoAction);
                 });
 
             modelBuilder.Entity("PayLink.Api.Data.ReconciliationReport", b =>
@@ -1371,6 +1544,11 @@ namespace PayLink.Api.Migrations
                         .HasForeignKey("BillerId")
                         .OnDelete(DeleteBehavior.NoAction)
                         .IsRequired();
+
+                    b.HasOne("PayLink.Api.Data.User", null)
+                        .WithMany()
+                        .HasForeignKey("ImportedByUserId")
+                        .OnDelete(DeleteBehavior.NoAction);
                 });
 
             modelBuilder.Entity("PayLink.Api.Data.SettlementRow", b =>

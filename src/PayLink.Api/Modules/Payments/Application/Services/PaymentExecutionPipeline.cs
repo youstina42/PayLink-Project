@@ -10,6 +10,7 @@ using PayLink.Api.Data;
 using PayLink.Api.Modules.AccountsAndWallet.Application.DTOs;
 using PayLink.Api.Modules.AccountsAndWallet.Application.Interfaces;
 using PayLink.Api.Modules.AccountsAndWallet.Domain;
+using PayLink.Api.Modules.BillerCatalog.Application.Validators;
 using PayLink.Api.Modules.FeesAndCommissions.Application.DTOs;
 using PayLink.Api.Modules.FeesAndCommissions.Application.Interfaces;
 using PayLink.Api.Modules.Payments.Application.Configuration;
@@ -53,12 +54,7 @@ namespace PayLink.Api.Modules.Payments.Application.Services;
 public sealed class PaymentExecutionPipeline : IPaymentExecutionPipeline, IPaymentRetryExecutor
 {
     private const string Currency = "EGP";
-    private static readonly TimeSpan[] RetryDelays =
-    [
-        TimeSpan.FromMinutes(1),
-        TimeSpan.FromMinutes(5),
-        TimeSpan.FromMinutes(15)
-    ];
+    private static readonly CustomerInputValidator InputValidator = new();
     private static readonly TimeSpan DefaultRetryClaimLease = TimeSpan.FromMinutes(2);
     private static readonly TimeSpan DefaultRetryClaimRenewalInterval = TimeSpan.FromSeconds(30);
 
@@ -255,7 +251,7 @@ public sealed class PaymentExecutionPipeline : IPaymentExecutionPipeline, IPayme
         BillerDispatchResult result;
         try
         {
-            var availability = await ResolveBillerAsync(payment, leaseToken);
+            var availability = await ResolveBillerAsync(payment, allowInactive: true, leaseToken);
             var adapter = availability.AdapterKey is null
                 ? null
                 : _adapterRegistry.Resolve(availability.AdapterKey);
@@ -275,7 +271,8 @@ public sealed class PaymentExecutionPipeline : IPaymentExecutionPipeline, IPayme
                     payment.Amount,
                     payment.Total,
                     Currency,
-                    await LoadBillerInputsAsync(payment, leaseToken));
+                    await LoadBillerInputsAsync(payment, leaseToken),
+                    payment.ProviderReference);
 
                 if (!await IsRetryClaimOwnerAsync(attempt.Id, claim.Token, leaseToken))
                 {
@@ -289,10 +286,10 @@ public sealed class PaymentExecutionPipeline : IPaymentExecutionPipeline, IPayme
 
                 try
                 {
-                    result = await adapter.SendAsync(request, linked.Token)
+                    result = await adapter.QueryStatusAsync(request, linked.Token)
                         ?? BillerDispatchResult.Unknown(
                             "BILLER_NO_RESPONSE",
-                            "The biller adapter returned no result.");
+                            "The biller adapter returned no status result.");
                 }
                 catch (OperationCanceledException) when (
                     timeout.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
@@ -330,6 +327,9 @@ public sealed class PaymentExecutionPipeline : IPaymentExecutionPipeline, IPayme
             return;
         }
 
+        var retryDelays = _options.GetRetryDelays();
+        var maxRetryAttempts = retryDelays.Count;
+        var retriesExhausted = attempt.AttemptNo >= maxRetryAttempts;
         var actor = await _systemActorProvider.GetAsync(leaseToken);
         using var actorScope = _actorScopes.BeginSystemActor(actor.UserId, actor.Role);
         switch (result.Status)
@@ -346,22 +346,76 @@ public sealed class PaymentExecutionPipeline : IPaymentExecutionPipeline, IPayme
                     result.RawResponse,
                     leaseToken);
                 break;
+            case BillerDispatchStatus.Pending:
+                await MarkUnknownAsync(
+                    attempt.PaymentId,
+                    result.ErrorCode ?? "BILLER_PENDING",
+                    result.Message ?? "The biller reported that the payment is still pending.",
+                    leaseToken,
+                    awaitingReconciliation: retriesExhausted,
+                    providerReference: result.ProviderReference);
+                break;
             case BillerDispatchStatus.Unknown:
                 await MarkUnknownAsync(
                     attempt.PaymentId,
                     result.ErrorCode ?? "BILLER_UNKNOWN",
                     result.Message ?? "The biller returned an unknown outcome.",
                     leaseToken,
-                    awaitingReconciliation: attempt.AttemptNo >= RetryDelays.Length);
+                    awaitingReconciliation: retriesExhausted,
+                    providerReference: result.ProviderReference);
                 break;
         }
 
+        var shouldRetryAgain = result.Status is BillerDispatchStatus.Unknown or BillerDispatchStatus.Pending;
         await FinishRetryAsync(
             attempt.Id,
             claim.Token,
             result.ErrorCode ?? result.Status.ToString().ToUpperInvariant(),
-            retryAgain: result.Status == BillerDispatchStatus.Unknown,
+            retryAgain: shouldRetryAgain,
             leaseToken);
+    }
+
+    public async Task<int> RepairPendingAgentCommissionsAsync(
+        CancellationToken cancellationToken = default)
+    {
+        var pendingPaymentIds = await _dbContext.Payments
+            .AsNoTracking()
+            .Where(payment => payment.State == PaymentStates.Completed &&
+                              payment.AgentId != null &&
+                              !_dbContext.AgentCommissions.Any(commission => commission.PaymentId == payment.Id))
+            .OrderBy(payment => payment.UpdatedAt)
+            .Select(payment => payment.Id)
+            .Take(50)
+            .ToListAsync(cancellationToken);
+
+        var repaired = 0;
+        foreach (var paymentId in pendingPaymentIds)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            try
+            {
+                await RepairCompletedOutcomeAsync(paymentId, cancellationToken);
+                if (await _dbContext.AgentCommissions
+                    .AsNoTracking()
+                    .AnyAsync(commission => commission.PaymentId == paymentId, cancellationToken))
+                {
+                    repaired++;
+                }
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception exception)
+            {
+                _logger.LogWarning(
+                    "Pending agent commission recovery failed for payment {PaymentId} ({ExceptionType}).",
+                    paymentId,
+                    exception.GetType().Name);
+            }
+        }
+
+        return repaired;
     }
 
     private async Task ExecuteInitiatedAsync(
@@ -395,7 +449,7 @@ public sealed class PaymentExecutionPipeline : IPaymentExecutionPipeline, IPayme
             return;
         }
 
-        var availability = await ResolveBillerAsync(payment, cancellationToken);
+        var availability = await ResolveBillerAsync(payment, allowInactive: false, cancellationToken);
         if (availability.ErrorCode is not null)
         {
             await RejectAsync(paymentId, availability.ErrorCode, availability.Error!, cancellationToken);
@@ -411,6 +465,13 @@ public sealed class PaymentExecutionPipeline : IPaymentExecutionPipeline, IPayme
                 "ADAPTER_NOT_CONFIGURED",
                 $"No biller adapter is configured for '{adapterKey}'.",
                 cancellationToken);
+            return;
+        }
+
+        var inputValidationError = await ValidateRequiredBillerInputsAsync(payment, cancellationToken);
+        if (inputValidationError is not null)
+        {
+            await RejectAsync(paymentId, "INVALID_BILLER_INPUTS", inputValidationError, cancellationToken);
             return;
         }
 
@@ -439,7 +500,7 @@ public sealed class PaymentExecutionPipeline : IPaymentExecutionPipeline, IPayme
         CancellationToken cancellationToken)
     {
         var payment = await LoadPaymentAsync(paymentId, cancellationToken);
-        var availability = await ResolveBillerAsync(payment, cancellationToken);
+        var availability = await ResolveBillerAsync(payment, allowInactive: false, cancellationToken);
         var actor = await _systemActorProvider.GetAsync(cancellationToken);
         using var actorScope = _actorScopes.BeginSystemActor(actor.UserId, actor.Role);
 
@@ -568,7 +629,8 @@ public sealed class PaymentExecutionPipeline : IPaymentExecutionPipeline, IPayme
             payment.Amount,
             payment.Total,
             Currency,
-            inputs);
+            inputs,
+            payment.ProviderReference);
 
         using var timeout = new CancellationTokenSource(_options.BillerTimeout);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(
@@ -645,8 +707,13 @@ public sealed class PaymentExecutionPipeline : IPaymentExecutionPipeline, IPayme
                 break;
 
             case BillerDispatchStatus.Pending:
-                // A batch biller has accepted the payment for later processing.
-                // The payment legitimately stays in SentToBiller with the hold.
+                // An asynchronous or batch biller has accepted the payment for later processing.
+                // Persist any returned provider reference while keeping the payment in SentToBiller.
+                if (!string.IsNullOrWhiteSpace(result.ProviderReference))
+                {
+                    await PersistProviderReferenceAsync(paymentId, result.ProviderReference, CancellationToken.None);
+                }
+
                 break;
 
             default:
@@ -654,7 +721,8 @@ public sealed class PaymentExecutionPipeline : IPaymentExecutionPipeline, IPayme
                     paymentId,
                     result.ErrorCode ?? "BILLER_UNKNOWN",
                     result.Message ?? "The biller returned an unknown outcome.",
-                    CancellationToken.None);
+                    CancellationToken.None,
+                    providerReference: result.ProviderReference);
                 break;
         }
     }
@@ -666,7 +734,13 @@ public sealed class PaymentExecutionPipeline : IPaymentExecutionPipeline, IPayme
         CancellationToken cancellationToken)
     {
         using var paymentGate = await PaymentConcurrencyGate.AcquireAsync(paymentId, cancellationToken);
+        var customerWalletId = await FindCustomerWalletIdForPaymentAsync(paymentId, cancellationToken);
         await using var transaction = await BeginPaymentTransactionAsync(cancellationToken);
+        if (customerWalletId is { } walletId)
+        {
+            await LockWalletForUpdateAsync(walletId, cancellationToken);
+        }
+
         var payment = await LoadPaymentForUpdateAsync(paymentId, cancellationToken);
         if (payment.State is not (PaymentStates.SentToBiller or PaymentStates.Unknown))
         {
@@ -677,7 +751,8 @@ public sealed class PaymentExecutionPipeline : IPaymentExecutionPipeline, IPayme
             paymentId,
             PaymentState.Completed,
             cancellationToken,
-            billerResponse: result.ProviderReference ?? result.Message);
+            billerResponse: result.ProviderReference ?? result.Message,
+            providerReference: result.ProviderReference);
 
         await _walletService.ProcessPaymentOutcomeAsync(
             new PaymentOutcomeRequest(
@@ -708,12 +783,13 @@ public sealed class PaymentExecutionPipeline : IPaymentExecutionPipeline, IPayme
                 "Its captured funds cannot be verified and need manual reconciliation.");
         }
 
+        var actor = await _systemActorProvider.GetAsync(cancellationToken);
+        using var actorScope = _actorScopes.BeginSystemActor(actor.UserId, actor.Role);
+
         if (IsActiveHold(hold.Status))
         {
             // The state transition reached Completed but the capture did not commit.
             // Capture is idempotent by (hold id, ledger type), so a retry is safe.
-            var actor = await _systemActorProvider.GetAsync(cancellationToken);
-            using var actorScope = _actorScopes.BeginSystemActor(actor.UserId, actor.Role);
             await _walletService.ProcessPaymentOutcomeAsync(
                 new PaymentOutcomeRequest(
                     paymentId,
@@ -730,6 +806,7 @@ public sealed class PaymentExecutionPipeline : IPaymentExecutionPipeline, IPayme
         }
 
         // Commission is an idempotent side effect and may also have been missed.
+        // Keep the trusted system actor scope active for both capture and commission recovery.
         await TryProcessAgentCommissionAsync(paymentId, cancellationToken);
     }
 
@@ -803,7 +880,13 @@ public sealed class PaymentExecutionPipeline : IPaymentExecutionPipeline, IPayme
         CancellationToken cancellationToken)
     {
         using var paymentGate = await PaymentConcurrencyGate.AcquireAsync(paymentId, cancellationToken);
+        var customerWalletId = await FindCustomerWalletIdForPaymentAsync(paymentId, cancellationToken);
         await using var transaction = await BeginPaymentTransactionAsync(cancellationToken);
+        if (customerWalletId is { } walletId)
+        {
+            await LockWalletForUpdateAsync(walletId, cancellationToken);
+        }
+
         var payment = await LoadPaymentForUpdateAsync(paymentId, cancellationToken);
         if (payment.State is not (PaymentStates.SentToBiller or PaymentStates.Unknown))
         {
@@ -843,7 +926,8 @@ public sealed class PaymentExecutionPipeline : IPaymentExecutionPipeline, IPayme
         string errorCode,
         string reason,
         CancellationToken cancellationToken,
-        bool awaitingReconciliation = false)
+        bool awaitingReconciliation = false,
+        string? providerReference = null)
     {
         using var paymentGate = await PaymentConcurrencyGate.AcquireAsync(paymentId, cancellationToken);
         await using var transaction = await BeginPaymentTransactionAsync(cancellationToken);
@@ -853,6 +937,7 @@ public sealed class PaymentExecutionPipeline : IPaymentExecutionPipeline, IPayme
             return;
         }
 
+        var retryDelays = _options.GetRetryDelays();
         if (string.Equals(payment.State, PaymentStates.SentToBiller, StringComparison.Ordinal))
         {
             _dbContext.RetryAttempts.Add(new RetryAttempt
@@ -860,7 +945,7 @@ public sealed class PaymentExecutionPipeline : IPaymentExecutionPipeline, IPayme
                 Id = Guid.NewGuid(),
                 PaymentId = paymentId,
                 AttemptNo = 1,
-                ScheduledAt = Now.Add(RetryDelays[0])
+                ScheduledAt = Now.Add(retryDelays[0])
             });
         }
 
@@ -870,7 +955,8 @@ public sealed class PaymentExecutionPipeline : IPaymentExecutionPipeline, IPayme
             cancellationToken,
             billerResponse: reason,
             errorCode: errorCode,
-            awaitingReconciliation: awaitingReconciliation);
+            awaitingReconciliation: awaitingReconciliation,
+            providerReference: providerReference);
 
         if (transaction is not null)
         {
@@ -882,7 +968,8 @@ public sealed class PaymentExecutionPipeline : IPaymentExecutionPipeline, IPayme
         RetryAttempt attempt,
         CancellationToken cancellationToken)
     {
-        if (attempt.AttemptNo is < 1 or > 3)
+        var maxRetryAttempts = _options.GetRetryDelays().Count;
+        if (attempt.AttemptNo < 1 || attempt.AttemptNo > maxRetryAttempts)
         {
             throw new InvalidOperationException("The payment retry attempt number is invalid.");
         }
@@ -939,7 +1026,7 @@ public sealed class PaymentExecutionPipeline : IPaymentExecutionPipeline, IPayme
             while (true)
             {
                 var leaseToken = leaseCancellation.Token;
-                await Task.Delay(_retryClaimRenewalInterval, leaseToken);
+                await Task.Delay(_retryClaimRenewalInterval, _timeProvider, leaseToken);
                 var renewedValue = CreateRetryClaimValue(
                     claim.Token,
                     _timeProvider.GetUtcNow().Add(_retryClaimLease));
@@ -1029,11 +1116,12 @@ public sealed class PaymentExecutionPipeline : IPaymentExecutionPipeline, IPayme
             return;
         }
 
+        var retryDelays = _options.GetRetryDelays();
         attempt.ExecutedAt = Now;
         attempt.Result = result;
         if (string.Equals(payment.State, PaymentStates.Unknown, StringComparison.Ordinal))
         {
-            if (!retryAgain || attempt.AttemptNo == RetryDelays.Length)
+            if (!retryAgain || attempt.AttemptNo >= retryDelays.Count)
             {
                 payment.AwaitingReconciliation = true;
                 payment.UpdatedAt = Now;
@@ -1052,7 +1140,7 @@ public sealed class PaymentExecutionPipeline : IPaymentExecutionPipeline, IPayme
                         Id = Guid.NewGuid(),
                         PaymentId = payment.Id,
                         AttemptNo = nextAttemptNo,
-                        ScheduledAt = Now.Add(RetryDelays[attempt.AttemptNo])
+                        ScheduledAt = Now.Add(retryDelays[attempt.AttemptNo])
                     });
                 }
             }
@@ -1129,7 +1217,12 @@ public sealed class PaymentExecutionPipeline : IPaymentExecutionPipeline, IPayme
         {
             // The payment is already Completed and its hold is captured. Commission
             // is an idempotent, separately retriable side effect; it must not turn a
-            // successful biller outcome into a failed payment request.
+            // successful biller outcome into a failed payment request. Log sanitized
+            // diagnostics so failures remain visible and recoverable.
+            _logger.LogWarning(
+                "Agent commission processing failed for completed payment {PaymentId} ({ExceptionType}); will retry asynchronously.",
+                paymentId,
+                exception.GetType().Name);
         }
     }
 
@@ -1165,7 +1258,8 @@ public sealed class PaymentExecutionPipeline : IPaymentExecutionPipeline, IPayme
         string? billerResponse = null,
         string? errorCode = null,
         string? rejectionReason = null,
-        bool? awaitingReconciliation = null)
+        bool? awaitingReconciliation = null,
+        string? providerReference = null)
     {
         var payment = await _dbContext.Payments
             .SingleAsync(candidate => candidate.Id == paymentId, cancellationToken);
@@ -1173,9 +1267,23 @@ public sealed class PaymentExecutionPipeline : IPaymentExecutionPipeline, IPayme
         var target = next.ToString();
         if (string.Equals(payment.State, target, StringComparison.Ordinal))
         {
-            if (awaitingReconciliation is { } sameStateReconciliation)
+            var modified = false;
+            if (awaitingReconciliation is { } sameStateReconciliation &&
+                payment.AwaitingReconciliation != sameStateReconciliation)
             {
                 payment.AwaitingReconciliation = sameStateReconciliation;
+                modified = true;
+            }
+
+            if (!string.IsNullOrWhiteSpace(providerReference) &&
+                string.IsNullOrWhiteSpace(payment.ProviderReference))
+            {
+                payment.ProviderReference = providerReference.Trim();
+                modified = true;
+            }
+
+            if (modified)
+            {
                 payment.UpdatedAt = Now;
                 await _dbContext.SaveChangesAsync(cancellationToken);
             }
@@ -1198,9 +1306,56 @@ public sealed class PaymentExecutionPipeline : IPaymentExecutionPipeline, IPayme
             payment.AwaitingReconciliation = reconciliation;
         }
 
+        if (!string.IsNullOrWhiteSpace(providerReference))
+        {
+            payment.ProviderReference = providerReference.Trim();
+        }
+
         AddHistory(payment.Id, fromState, next, billerResponse, errorCode);
         await _dbContext.SaveChangesAsync(cancellationToken);
         Detach(payment);
+    }
+
+    private async Task PersistProviderReferenceAsync(
+        Guid paymentId,
+        string providerReference,
+        CancellationToken cancellationToken)
+    {
+        var payment = await _dbContext.Payments
+            .SingleAsync(candidate => candidate.Id == paymentId, cancellationToken);
+        if (!string.IsNullOrWhiteSpace(providerReference))
+        {
+            payment.ProviderReference = providerReference.Trim();
+            payment.UpdatedAt = Now;
+            await _dbContext.SaveChangesAsync(cancellationToken);
+        }
+
+        Detach(payment);
+    }
+
+    private async Task<Guid?> FindCustomerWalletIdForPaymentAsync(
+        Guid paymentId,
+        CancellationToken cancellationToken) =>
+        await (
+            from payment in _dbContext.Payments.AsNoTracking()
+            join wallet in _dbContext.Wallets.AsNoTracking()
+                on payment.CustomerId equals wallet.OwnerUserId
+            where payment.Id == paymentId && wallet.OwnerType == "CUSTOMER"
+            select (Guid?)wallet.Id)
+            .SingleOrDefaultAsync(cancellationToken);
+
+    private async Task LockWalletForUpdateAsync(
+        Guid walletId,
+        CancellationToken cancellationToken)
+    {
+        if (IsInMemoryProvider())
+        {
+            return;
+        }
+
+        await _dbContext.Database.ExecuteSqlInterpolatedAsync(
+            $"SELECT TOP(1) 1 FROM [WALLETS] WITH (UPDLOCK, ROWLOCK) WHERE [Id] = {walletId}",
+            cancellationToken);
     }
 
     private async Task EnsureInitiatedHistoryAsync(
@@ -1255,6 +1410,7 @@ public sealed class PaymentExecutionPipeline : IPaymentExecutionPipeline, IPayme
 
     private async Task<BillerAvailability> ResolveBillerAsync(
         Payment payment,
+        bool allowInactive,
         CancellationToken cancellationToken)
     {
         var service = await _dbContext.BillerServices
@@ -1269,7 +1425,7 @@ public sealed class PaymentExecutionPipeline : IPaymentExecutionPipeline, IPayme
                 null);
         }
 
-        if (!IsActive(service.Status))
+        if (!allowInactive && !IsActive(service.Status))
         {
             return BillerAvailability.Failure(
                 "BILLER_UNAVAILABLE",
@@ -1289,7 +1445,7 @@ public sealed class PaymentExecutionPipeline : IPaymentExecutionPipeline, IPayme
                 null);
         }
 
-        if (!IsActive(biller.Status))
+        if (!allowInactive && !IsActive(biller.Status))
         {
             return BillerAvailability.Failure(
                 "BILLER_UNAVAILABLE",
@@ -1355,22 +1511,86 @@ public sealed class PaymentExecutionPipeline : IPaymentExecutionPipeline, IPayme
         }
     }
 
+    private async Task<string?> ValidateRequiredBillerInputsAsync(
+        Payment payment,
+        CancellationToken cancellationToken)
+    {
+        IReadOnlyDictionary<string, string> inputs;
+        try
+        {
+            inputs = await LoadBillerInputsAsync(payment, cancellationToken);
+        }
+        catch (ArgumentException exception)
+        {
+            return exception.Message;
+        }
+
+        var requiredFields = await _dbContext.RequiredFields
+            .AsNoTracking()
+            .Where(field => field.ServiceId == payment.ServiceId)
+            .ToListAsync(cancellationToken);
+        if (requiredFields.Count == 0)
+        {
+            return null;
+        }
+
+        var errors = InputValidator.Validate(
+            requiredFields,
+            new Dictionary<string, string>(inputs, StringComparer.Ordinal));
+        return errors.Count == 0 ? null : string.Join(" ", errors);
+    }
+
     private async Task<IReadOnlyDictionary<string, string>> LoadBillerInputsAsync(
         Payment payment,
         CancellationToken cancellationToken)
     {
-        if (payment.InquiryId is not { } inquiryId)
+        var merged = new Dictionary<string, string>(StringComparer.Ordinal);
+
+        if (payment.InquiryId is { } inquiryId)
         {
-            return new Dictionary<string, string>(StringComparer.Ordinal);
+            var fieldValues = await _dbContext.BillInquiries
+                .AsNoTracking()
+                .Where(inquiry => inquiry.Id == inquiryId)
+                .Select(inquiry => inquiry.FieldValues)
+                .SingleOrDefaultAsync(cancellationToken);
+
+            foreach (var pair in ParseFieldValues(fieldValues))
+            {
+                MergeValidatedInput(merged, pair.Key, pair.Value);
+            }
         }
 
-        var fieldValues = await _dbContext.BillInquiries
-            .AsNoTracking()
-            .Where(inquiry => inquiry.Id == inquiryId)
-            .Select(inquiry => inquiry.FieldValues)
-            .SingleOrDefaultAsync(cancellationToken);
+        if (!string.IsNullOrWhiteSpace(payment.BillerInputsJson))
+        {
+            foreach (var pair in ParseFieldValues(payment.BillerInputsJson))
+            {
+                MergeValidatedInput(merged, pair.Key, pair.Value);
+            }
+        }
 
-        return ParseFieldValues(fieldValues);
+        return merged;
+    }
+
+    private static void MergeValidatedInput(
+        IDictionary<string, string> merged,
+        string key,
+        string value)
+    {
+        var normalizedKey = (key ?? string.Empty).Trim();
+        var normalizedValue = (value ?? string.Empty).Trim();
+        if (normalizedKey.Length == 0)
+        {
+            return;
+        }
+
+        if (merged.TryGetValue(normalizedKey, out var existing) &&
+            !string.Equals(existing, normalizedValue, StringComparison.Ordinal))
+        {
+            throw new ArgumentException(
+                $"The biller input '{normalizedKey}' does not match the persisted inquiry.");
+        }
+
+        merged[normalizedKey] = normalizedValue;
     }
 
     private static IReadOnlyDictionary<string, string> ParseFieldValues(string? fieldValues)

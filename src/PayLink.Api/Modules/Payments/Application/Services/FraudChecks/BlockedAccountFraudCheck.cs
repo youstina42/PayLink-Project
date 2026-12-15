@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using PayLink.Api.Data;
+using PayLink.Api.Modules.AccountsAndWallet.Domain;
 using PayLink.Api.Modules.Payments.Application.Interfaces;
 using PayLink.Api.Modules.Payments.Domain.Fraud;
 
@@ -33,37 +34,15 @@ public sealed class BlockedAccountFraudCheck : IFraudCheck
             .SingleOrDefaultAsync(item => item.CustomerId == context.CustomerId, cancellationToken)
             ?? throw new InvalidOperationException("The customer account does not exist.");
 
-        if (await IsBlockedAsync(account, context.OccurredAtUtc, cancellationToken))
+        if (await AccountBlockRules.IsBlockedAsync(
+                _dbContext.AccountBlocks.AsNoTracking(),
+                account,
+                context.OccurredAtUtc,
+                cancellationToken))
         {
             throw new FraudCheckRejectedException(
                 RejectionCode,
                 "The customer account is blocked.");
         }
-    }
-
-    private async Task<bool> IsBlockedAsync(Account account, DateTime nowUtc, CancellationToken cancellationToken)
-    {
-        var blocks = _dbContext.AccountBlocks
-            .AsNoTracking()
-            .Where(item => item.AccountId == account.Id);
-
-        // Any active block (permanent or temporary) blocks payments.
-        if (await blocks.AnyAsync(
-                item => item.StartsAt <= nowUtc && (item.ExpiresAt == null || item.ExpiresAt > nowUtc),
-                cancellationToken))
-        {
-            return true;
-        }
-
-        if (string.Equals(account.Status, "ACTIVE", StringComparison.OrdinalIgnoreCase))
-        {
-            return false;
-        }
-
-        // Status is not ACTIVE and there is no active block: treat as blocked unless
-        // the status is stale after an expired temporary block (existing convention).
-        return !await blocks.AnyAsync(
-            item => item.ExpiresAt != null && item.ExpiresAt <= nowUtc,
-            cancellationToken);
     }
 }

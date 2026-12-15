@@ -37,7 +37,7 @@ public sealed class PaymentNotificationObserver
             where (history.ToState == "Completed" || history.ToState == "Failed") &&
                   !_db.Notifications.Any(
                       notification => notification.PaymentHistoryEventId == history.Id)
-            orderby history.At
+            orderby history.At, history.SequenceNumber
             select new { History = history, Payment = payment, Customer = customer, User = user })
             .Take(100)
             .ToListAsync(cancellationToken);

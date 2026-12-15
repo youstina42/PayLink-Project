@@ -24,10 +24,32 @@ public sealed class PaymentBillerAdapter(IBillerAdapterFactory adapterFactory)
                 request.Reference,
                 request.Amount,
                 request.Currency,
-                request.Inputs),
+                request.Inputs,
+                request.ProviderReference),
             cancellationToken);
 
-        return result.Outcome switch
+        return MapResult(result);
+    }
+
+    public async Task<BillerDispatchResult> QueryStatusAsync(
+        BillerDispatchRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        IntegrationBillerAdapter adapter = adapterFactory.GetAdapter(request.AdapterKey);
+        var result = await adapter.QueryPaymentStatusAsync(
+            new BillerPaymentStatusRequestDto(
+                request.ServiceId,
+                request.Reference,
+                request.Inputs,
+                request.ProviderReference),
+            cancellationToken);
+
+        return MapResult(result);
+    }
+
+    private static BillerDispatchResult MapResult(BillerPaymentResultDto result) =>
+        result.Outcome switch
         {
             BillerPaymentOutcome.Succeeded =>
                 BillerDispatchResult.Succeeded(result.ProviderReference, result.ErrorMessage),
@@ -36,7 +58,7 @@ public sealed class PaymentBillerAdapter(IBillerAdapterFactory adapterFactory)
                     result.ErrorCode ?? "BILLER_REFUSED",
                     result.ErrorMessage ?? "The biller refused the payment."),
             BillerPaymentOutcome.Accepted =>
-                BillerDispatchResult.Pending(result.ErrorMessage),
+                BillerDispatchResult.Pending(result.ErrorMessage, result.ProviderReference),
             BillerPaymentOutcome.Unknown =>
                 BillerDispatchResult.Unknown(
                     result.ErrorCode ?? "BILLER_UNKNOWN",
@@ -46,5 +68,4 @@ public sealed class PaymentBillerAdapter(IBillerAdapterFactory adapterFactory)
                 result.Outcome,
                 "The biller returned an unsupported payment outcome.")
         };
-    }
 }

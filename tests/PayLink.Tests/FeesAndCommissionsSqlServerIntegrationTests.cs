@@ -98,7 +98,9 @@ public sealed class FeesAndCommissionsSqlServerIntegrationTests
         await using var verificationContext = database.CreateContext();
         var persistedPayment = await verificationContext.Payments
             .AsNoTracking()
-            .SingleAsync(item => item.Id == fixture.PaymentId);
+            .Where(item => item.Id == fixture.PaymentId)
+            .Select(item => new { item.Fee, item.CommissionAmount })
+            .SingleAsync();
         Assert.Equal(fee, persistedPayment.Fee);
         Assert.Equal(commission, persistedPayment.CommissionAmount);
         if (fixture.LedgerEntryId.HasValue)
@@ -303,16 +305,14 @@ public sealed class FeesAndCommissionsSqlServerIntegrationTests
         var customer = await AccountsAndWalletTestData
             .CreateCustomerForPreMobileNumberSchemaAsync(dbContext);
         var agent = await AccountsAndWalletTestData.CreateAgentAsync(dbContext);
-        var payment = await AccountsAndWalletTestData.CreatePaymentAsync(
+        var payment = await AccountsAndWalletTestData.CreatePaymentForPreBatch2SchemaAsync(
             dbContext,
             customer.UserId,
             "Completed",
-            100m);
-        var paymentEntity = await dbContext.Payments.SingleAsync(item => item.Id == payment.Id);
-        paymentEntity.AgentId = agent.UserId;
-        paymentEntity.Fee = fee;
-        paymentEntity.Total = 100m + fee;
-        paymentEntity.CommissionAmount = commission;
+            amount: 100m,
+            fee: fee,
+            commissionAmount: commission,
+            agentId: agent.UserId);
 
         var walletId = Guid.NewGuid();
         dbContext.Wallets.Add(new Wallet

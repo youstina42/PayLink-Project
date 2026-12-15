@@ -151,6 +151,99 @@ public sealed class AquaCoAdapter(HttpClient httpClient) : IBillerAdapter
         }
     }
 
+    public async Task<BillerPaymentResultDto> QueryPaymentStatusAsync(
+        BillerPaymentStatusRequestDto request,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        var reference = request.ProviderReference ?? request.ClientReference;
+        var elements = new List<XElement>
+        {
+            new(Aqua + "Reference", reference)
+        };
+        if (request.CustomerInputs.TryGetValue("accountNumber", out var accountNumber) &&
+            !string.IsNullOrWhiteSpace(accountNumber))
+        {
+            elements.Add(new XElement(Aqua + "AccountNumber", accountNumber));
+        }
+
+        var requestXml = CreateEnvelope(new XElement(Aqua + "PaymentStatusRequest", elements));
+        using var timeoutSource = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeoutSource.CancelAfter(PaymentTimeout);
+
+        try
+        {
+            using var response = await SendAsync(requestXml, "urn:AquaCo/PaymentStatus", timeoutSource.Token);
+            var xml = await response.Content.ReadAsStringAsync(timeoutSource.Token);
+            if ((int)response.StatusCode >= 500)
+            {
+                return PaymentUnknown("AQUACO_HTTP_ERROR", "AquaCo payment status could not be confirmed.");
+            }
+
+            var document = XDocument.Parse(xml);
+            if (HasSoapFault(document))
+            {
+                return PaymentUnknown("AQUACO_SOAP_FAULT", "AquaCo payment status could not be confirmed.");
+            }
+
+            var result = FindResult(document, "PaymentStatusResponse");
+            var resultCode = result is null ? null : Value(result, "ResultCode");
+            if (resultCode == "00" && response.IsSuccessStatusCode)
+            {
+                return new BillerPaymentResultDto(
+                    BillerPaymentOutcome.Succeeded,
+                    Value(result!, "Reference") ?? reference,
+                    null,
+                    null);
+            }
+
+            if (resultCode == "PENDING" && response.IsSuccessStatusCode)
+            {
+                return new BillerPaymentResultDto(
+                    BillerPaymentOutcome.Accepted,
+                    Value(result!, "Reference") ?? reference,
+                    "PENDING",
+                    Value(result!, "ResultText") ?? "AquaCo payment is still pending.");
+            }
+
+            var isConfirmedRejectionStatus = response.IsSuccessStatusCode ||
+                                             (int)response.StatusCode is >= 400 and < 500;
+            if (isConfirmedRejectionStatus &&
+                (resultCode is "ACCT-404" or "BILL-410" or "AMT-409"))
+            {
+                return new BillerPaymentResultDto(
+                    BillerPaymentOutcome.Failed,
+                    Value(result!, "Reference"),
+                    resultCode,
+                    Value(result!, "ResultText"));
+            }
+
+            return PaymentUnknown(
+                resultCode == "SYS-500" ? "SYS-500" : "INVALID_RESPONSE",
+                "AquaCo payment status could not be confirmed.");
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (OperationCanceledException)
+        {
+            return PaymentUnknown("TIMEOUT", "AquaCo payment status query timed out.");
+        }
+        catch (HttpRequestException)
+        {
+            return PaymentUnknown("AQUACO_UNAVAILABLE", "AquaCo payment status could not be confirmed.");
+        }
+        catch (System.Xml.XmlException)
+        {
+            return PaymentUnknown("INVALID_RESPONSE", "AquaCo returned an invalid status response.");
+        }
+        catch (InvalidOperationException)
+        {
+            return PaymentUnknown("INVALID_RESPONSE", "AquaCo returned an unexpected status response.");
+        }
+    }
+
     private async Task<HttpResponseMessage> SendAsync(
         XDocument envelope,
         string soapAction,

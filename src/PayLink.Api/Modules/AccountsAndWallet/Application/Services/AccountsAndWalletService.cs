@@ -21,14 +21,17 @@ public sealed class AccountsAndWalletService : IAccountsAndWalletService
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
     private readonly IAccountsAndWalletRepository _repository;
     private readonly IAccountsAndWalletActorContext _actorContext;
+    private readonly TimeProvider _timeProvider;
     private readonly PasswordHasher<User> _passwordHasher = new();
 
     public AccountsAndWalletService(
         IAccountsAndWalletRepository repository,
-        IAccountsAndWalletActorContext actorContext)
+        IAccountsAndWalletActorContext actorContext,
+        TimeProvider? timeProvider = null)
     {
         _repository = repository;
         _actorContext = actorContext;
+        _timeProvider = timeProvider ?? TimeProvider.System;
     }
 
     public async Task<CustomerRegistrationDto> RegisterCustomerAsync(
@@ -242,7 +245,8 @@ public sealed class AccountsAndWalletService : IAccountsAndWalletService
     {
         var reason = RequiredText(request.Reason, nameof(request.Reason));
         await EnsureActorAsync(request.ActorUserId, cancellationToken, PrivilegedRoles);
-        if (request.ExpiresAt is { } expiry && expiry <= DateTime.UtcNow)
+        var nowCheck = _timeProvider.GetUtcNow().UtcDateTime;
+        if (request.ExpiresAt is { } expiry && expiry <= nowCheck)
         {
             throw new ArgumentException("The block expiration must be in the future.", nameof(request));
         }
@@ -252,7 +256,7 @@ public sealed class AccountsAndWalletService : IAccountsAndWalletService
             var account = await _repository.Query<Account>()
                 .SingleOrDefaultAsync(item => item.CustomerId == request.CustomerId, ct)
                 ?? throw new InvalidOperationException("The customer account does not exist.");
-            var now = DateTime.UtcNow;
+            var now = _timeProvider.GetUtcNow().UtcDateTime;
             if (await _repository.Query<AccountBlock>().AnyAsync(
                     item => item.AccountId == account.Id && item.StartsAt <= now &&
                             (item.ExpiresAt == null || item.ExpiresAt > now), ct))
@@ -288,7 +292,7 @@ public sealed class AccountsAndWalletService : IAccountsAndWalletService
             var account = await _repository.Query<Account>()
                 .SingleOrDefaultAsync(item => item.CustomerId == request.CustomerId, ct)
                 ?? throw new InvalidOperationException("The customer account does not exist.");
-            var now = DateTime.UtcNow;
+            var now = _timeProvider.GetUtcNow().UtcDateTime;
             var activeBlocks = await _repository.Query<AccountBlock>()
                 .Where(item => item.AccountId == account.Id && item.StartsAt <= now &&
                                (item.ExpiresAt == null || item.ExpiresAt > now))
@@ -330,7 +334,7 @@ public sealed class AccountsAndWalletService : IAccountsAndWalletService
             .SingleOrDefaultAsync(item => item.UserId == request.CustomerId, cancellationToken)
             ?? throw new InvalidOperationException("The customer does not exist.");
         await EnsureAccountCanSpendAsync(request.CustomerId, cancellationToken);
-        var atUtc = request.AtUtc?.ToUniversalTime() ?? DateTime.UtcNow;
+        var atUtc = request.AtUtc?.ToUniversalTime() ?? _timeProvider.GetUtcNow().UtcDateTime;
         await ValidatePaymentLimitsAsync(customer, request.Amount, atUtc, null, cancellationToken);
     }
 
@@ -709,35 +713,46 @@ public sealed class AccountsAndWalletService : IAccountsAndWalletService
         }
 
         var wallet = await GetCustomerWalletAsync(request.CustomerId, cancellationToken);
-        return await _repository.ExecuteInTransactionAsync(async ct =>
+        try
         {
-            await _repository.LockWalletAsync(wallet.Id, ct);
-            var payment = await _repository.Query<Payment>()
-                .SingleOrDefaultAsync(item => item.Id == request.PaymentId, ct)
-                ?? throw new InvalidOperationException("The payment does not exist.");
-            if (payment.CustomerId != request.CustomerId || payment.State != "Completed")
+            return await _repository.ExecuteInTransactionAsync(async ct =>
             {
-                throw new InvalidOperationException("Only a completed payment owned by the customer can be refunded.");
-            }
+                await _repository.LockWalletAsync(wallet.Id, ct);
+                var payment = await _repository.Query<Payment>()
+                    .SingleOrDefaultAsync(item => item.Id == request.PaymentId, ct)
+                    ?? throw new InvalidOperationException("The payment does not exist.");
+                if (payment.CustomerId != request.CustomerId || payment.State != "Completed")
+                {
+                    throw new InvalidOperationException("Only a completed payment owned by the customer can be refunded.");
+                }
 
-            if (await _repository.Query<RefundRequest>().AnyAsync(item => item.PaymentId == payment.Id, ct))
-            {
-                throw new InvalidOperationException("A refund request already exists for this payment.");
-            }
+                if (await _repository.Query<RefundRequest>().AnyAsync(
+                        item => item.PaymentId == payment.Id &&
+                                (item.Status == "PENDING" || item.Status == "APPROVED"),
+                        ct))
+                {
+                    throw new InvalidOperationException("A refund request already exists for this payment.");
+                }
 
-            var refund = new RefundRequest
-            {
-                Id = Guid.NewGuid(),
-                PaymentId = payment.Id,
-                RequestedBy = request.CustomerId,
-                Status = RefundStatus.Pending.ToString().ToUpperInvariant(),
-                Reason = reason
-            };
-            _repository.Add(refund);
-            AddAudit(request.ActorUserId, "RefundRequested", "RefundRequest", refund.Id, reason, null,
-                JsonSerializer.Serialize(new { refund.PaymentId, Amount = payment.Total }));
-            return ToRefundDto(refund, payment.Total);
-        }, cancellationToken);
+                var refund = new RefundRequest
+                {
+                    Id = Guid.NewGuid(),
+                    PaymentId = payment.Id,
+                    RequestedBy = request.CustomerId,
+                    Status = RefundStatus.Pending.ToString().ToUpperInvariant(),
+                    Reason = reason
+                };
+                _repository.Add(refund);
+                AddAudit(request.ActorUserId, "RefundRequested", "RefundRequest", refund.Id, reason, null,
+                    JsonSerializer.Serialize(new { refund.PaymentId, Amount = payment.Total }));
+                return ToRefundDto(refund, payment.Total);
+            }, cancellationToken);
+        }
+        catch (DbUpdateException exception) when (IsUniqueConstraintViolation(exception))
+        {
+            _repository.ClearTracking();
+            throw new InvalidOperationException("A refund request already exists for this payment.", exception);
+        }
     }
 
     public async Task<RefundRequestDto> ApproveRefundAsync(
@@ -747,16 +762,31 @@ public sealed class AccountsAndWalletService : IAccountsAndWalletService
         var reason = RequiredText(request.Reason, nameof(request.Reason));
         await EnsureActorAsync(request.ApproverUserId, cancellationToken, PrivilegedRoles);
 
+        // Resolve customer wallet ID before opening the transaction so WALLETS is always
+        // locked before PAYMENTS and REFUND_REQUESTS (canonical cross-table lock order).
+        var refundLookup = await _repository.Query<RefundRequest>()
+            .AsNoTracking()
+            .Where(item => item.Id == request.RefundRequestId)
+            .Select(item => new { item.PaymentId })
+            .SingleOrDefaultAsync(cancellationToken)
+            ?? throw new InvalidOperationException("The refund request does not exist.");
+        var paymentLookup = await _repository.Query<Payment>()
+            .AsNoTracking()
+            .Where(item => item.Id == refundLookup.PaymentId)
+            .Select(item => new { item.CustomerId })
+            .SingleOrDefaultAsync(cancellationToken)
+            ?? throw new InvalidOperationException("The payment does not exist.");
+        var customerWallet = await GetCustomerWalletAsync(paymentLookup.CustomerId, cancellationToken);
+
         return await _repository.ExecuteInTransactionAsync(async ct =>
         {
+            var lockedWallet = await _repository.LockWalletAsync(customerWallet.Id, ct);
             var refund = await _repository.Query<RefundRequest>()
                 .SingleOrDefaultAsync(item => item.Id == request.RefundRequestId, ct)
                 ?? throw new InvalidOperationException("The refund request does not exist.");
             var payment = await _repository.Query<Payment>()
                 .SingleOrDefaultAsync(item => item.Id == refund.PaymentId, ct)
                 ?? throw new InvalidOperationException("The payment does not exist.");
-            var wallet = await GetCustomerWalletAsync(payment.CustomerId, ct);
-            var lockedWallet = await _repository.LockWalletAsync(wallet.Id, ct);
 
             if (refund.Status != RefundStatus.Pending.ToString().ToUpperInvariant())
             {
@@ -777,10 +807,10 @@ public sealed class AccountsAndWalletService : IAccountsAndWalletService
                 throw new InvalidOperationException("The eligible refund amount has already been refunded.");
             }
 
-            var now = DateTime.UtcNow;
+            var now = _timeProvider.GetUtcNow().UtcDateTime;
             var ledger = NewLedgerEntry(
                 refund.Id, lockedWallet.Id, payment.Id, null, "REFUND", payment.Total,
-                lockedWallet.Currency, reason);
+                lockedWallet.Currency, reason, now);
             _repository.Add(ledger);
             refund.Status = RefundStatus.Approved.ToString().ToUpperInvariant();
             refund.ApprovedBy = request.ApproverUserId;
@@ -837,15 +867,24 @@ public sealed class AccountsAndWalletService : IAccountsAndWalletService
         await EnsureActorAsync(actorUserId, cancellationToken, "System",
             "Admin", "Support", "SupportEmployee");
 
+        // Resolve wallet ID before transaction so WALLETS is always locked before
+        // FUNDS_HOLDS and PAYMENTS (canonical cross-table lock order).
+        var holdLookup = await _repository.Query<FundsHold>()
+            .AsNoTracking()
+            .Where(item => item.Id == holdId)
+            .Select(item => new { item.WalletId })
+            .SingleOrDefaultAsync(cancellationToken)
+            ?? throw new InvalidOperationException("The funds hold does not exist.");
+
         return await _repository.ExecuteInTransactionAsync(async ct =>
         {
+            var wallet = await _repository.LockWalletAsync(holdLookup.WalletId, ct);
             var hold = await _repository.Query<FundsHold>()
                 .SingleOrDefaultAsync(item => item.Id == holdId, ct)
                 ?? throw new InvalidOperationException("The funds hold does not exist.");
             var payment = await _repository.Query<Payment>()
                 .SingleOrDefaultAsync(item => item.Id == hold.PaymentId, ct)
                 ?? throw new InvalidOperationException("The payment does not exist.");
-            var wallet = await _repository.LockWalletAsync(hold.WalletId, ct);
 
             var existingMovement = await _repository.Query<LedgerEntry>()
                 .SingleOrDefaultAsync(item => item.HoldId == hold.Id && item.Type == ledgerType, ct);
@@ -1004,6 +1043,8 @@ public sealed class AccountsAndWalletService : IAccountsAndWalletService
             .Where(item => item.CustomerId == customer.UserId &&
                            item.CreatedAt >= dayStart && item.CreatedAt < dayEnd &&
                            item.State != "Rejected" &&
+                           item.State != "Failed" &&
+                           item.State != "Refunded" &&
                            (excludedPaymentId == null || item.Id != excludedPaymentId.Value))
             .SumAsync(item => (decimal?)item.Amount, cancellationToken) ?? 0m;
         if (dailyTotal + amount > rule.DailyLimit)
@@ -1054,27 +1095,47 @@ public sealed class AccountsAndWalletService : IAccountsAndWalletService
         Guid walletId,
         CancellationToken cancellationToken)
     {
-        var entries = await _repository.Query<LedgerEntry>()
+        // Aggregate ledger totals by entry type in the database instead of materializing
+        // every historical ledger row in memory, while preserving exact decimal arithmetic.
+        var totalsByType = await _repository.Query<LedgerEntry>()
             .AsNoTracking()
             .Where(item => item.WalletId == walletId)
+            .GroupBy(item => item.Type)
+            .Select(group => new
+            {
+                Type = group.Key,
+                Total = group.Sum(entry => entry.Amount)
+            })
             .ToListAsync(cancellationToken);
-        return CalculateBalances(entries);
-    }
 
-    private static (decimal Available, decimal Held) CalculateBalances(IEnumerable<LedgerEntry> entries)
-    {
-        var available = entries.Sum(entry => entry.Type.ToUpperInvariant() switch
+        var available = 0m;
+        var held = 0m;
+        foreach (var bucket in totalsByType)
         {
-            "CREDIT" or "REFUND" or "RELEASE" or "COMMISSION" => entry.Amount,
-            "HOLD" or "DEBIT" => -entry.Amount,
-            _ => 0m
-        });
-        var held = entries.Sum(entry => entry.Type.ToUpperInvariant() switch
-        {
-            "HOLD" => entry.Amount,
-            "RELEASE" or "CAPTURE" => -entry.Amount,
-            _ => 0m
-        });
+            switch (bucket.Type.ToUpperInvariant())
+            {
+                case "CREDIT":
+                case "REFUND":
+                case "COMMISSION":
+                    available += bucket.Total;
+                    break;
+                case "RELEASE":
+                    available += bucket.Total;
+                    held -= bucket.Total;
+                    break;
+                case "HOLD":
+                    available -= bucket.Total;
+                    held += bucket.Total;
+                    break;
+                case "DEBIT":
+                    available -= bucket.Total;
+                    break;
+                case "CAPTURE":
+                    held -= bucket.Total;
+                    break;
+            }
+        }
+
         return (available, held);
     }
 
@@ -1096,26 +1157,12 @@ public sealed class AccountsAndWalletService : IAccountsAndWalletService
         }
     }
 
-    private async Task<bool> IsBlockedAsync(Account account, CancellationToken cancellationToken)
-    {
-        var now = DateTime.UtcNow;
-        var blocks = _repository.Query<AccountBlock>()
-            .Where(item => item.AccountId == account.Id);
-        if (await blocks.AnyAsync(
-                item => item.StartsAt <= now && (item.ExpiresAt == null || item.ExpiresAt > now),
-                cancellationToken))
-        {
-            return true;
-        }
-
-        if (string.Equals(account.Status, "ACTIVE", StringComparison.OrdinalIgnoreCase))
-        {
-            return false;
-        }
-
-        return !await blocks
-            .AnyAsync(item => item.ExpiresAt != null && item.ExpiresAt <= now, cancellationToken);
-    }
+    private Task<bool> IsBlockedAsync(Account account, CancellationToken cancellationToken) =>
+        AccountBlockRules.IsBlockedAsync(
+            _repository.Query<AccountBlock>(),
+            account,
+            _timeProvider.GetUtcNow().UtcDateTime,
+            cancellationToken);
 
     private async Task EnsureCustomerReadAccessAsync(Guid customerId, CancellationToken cancellationToken)
     {

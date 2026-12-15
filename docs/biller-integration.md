@@ -2,14 +2,14 @@
 
 ## Adapter boundary and outcomes
 
-`IBillerAdapter` hides provider communication behind `InquireAsync` and `SubmitPaymentAsync`. `BillerAdapterFactory` selects adapters case-insensitively by trimmed catalog key: `electroco`, `aquaco`, or `topupnet` (and Biller Catalog normalizes stored `AdapterKey` values to trimmed lowercase). In `Program.cs`, the real `PaymentBillerAdapter` is registered by default across environments; `SimulatedBillerAdapter` is enabled only when running in `Development` or `Testing` with `Payments:UseSimulatedBillerAdapter=true`.
+`IBillerAdapter` hides provider communication behind `InquireAsync`, `SubmitPaymentAsync`, and `QueryPaymentStatusAsync`. `BillerAdapterFactory` selects adapters case-insensitively by trimmed catalog key: `electroco`, `aquaco`, or `topupnet` (and Biller Catalog normalizes stored `AdapterKey` values to trimmed lowercase). In `Program.cs`, the real `PaymentBillerAdapter` is registered by default across environments; `SimulatedBillerAdapter` is enabled only when running in `Development` or `Testing` with `Payments:UseSimulatedBillerAdapter=true`.
 
 - `Succeeded` means the provider confirmed payment success.
 - `Failed` is reserved for an unambiguous, documented rejection.
-- `Accepted` means TopUpNet accepted a request for later processing; it is not completion.
-- `Unknown` means the payment result is ambiguous. Payment processing must retain its own safe pending behavior until reconciliation or callback resolution.
-- Live biller requests have a 10-second timeout. An unknown result keeps the wallet hold active and is retried after 1 minute, then after 5 minutes and 15 minutes from the preceding retry. After the third retry, the payment stays Unknown and is marked for reconciliation.
-- Retry attempts are persisted in `RETRY_ATTEMPTS` and dispatched by the payment retry worker. The original payment reference is reused for every request so provider-side idempotency can prevent duplicate biller operations.
+- `Accepted` means TopUpNet accepted a request for later processing (or a status query reported the payment is still pending); it is not completion.
+- `Unknown` means the payment result is ambiguous. Payment processing must retain its own safe pending behavior until status-query retry, callback, or reconciliation resolution.
+- Live biller requests have a 10-second timeout. An unknown result keeps the wallet hold active and is re-queried via `QueryPaymentStatusAsync` (never resubmitted) on the configurable `Payments:RetryDelayMinutes` schedule (default 1, 5, and 15 minutes; `Payments:MaxRetryAttempts` default 3). After exhausting retries, the payment stays Unknown and is marked for reconciliation.
+- Retry attempts are persisted in `RETRY_ATTEMPTS` and dispatched by the payment retry worker. ElectroCo status queries use signed `POST /api/v2/payments/status`, AquaCo uses SOAP `urn:AquaCo/PaymentStatus`, and TopUpNet uses `GET /api/v1/topups/{clientReference}`.
 
 ## ElectroCo REST/JSON v2
 
@@ -49,8 +49,8 @@ This is the project mock contract, not a claim about an external AquaCo API.
 - `POST /api/v1/topups` sends `clientReference`, `phoneNumber` from customer input `phoneNumber`, JSON string `amount` formatted with invariant culture to exactly two decimal places (for example, `"amount": "50.00"`), `currency`, and configured `callbackUrl`.
 - HTTP 202 is accepted only when the body has `status=accepted`, the matching client reference, and a non-empty provider reference. It maps to `Accepted`, never `Succeeded`.
 - The exact initial rejection body/code contract was not supplied. Consequently non-202 responses, including rejection-shaped bodies, map to `Unknown` until that mapping is approved.
-- Callback route: `POST /api/biller-callbacks/topupnet`. The verifier signs Unix-seconds timestamp, a period, and the exact raw body with HMAC-SHA256. It requires a lowercase 64-character hex signature, a timestamp within 300 seconds, and a configured secret. The normalized event carries event ID, client/provider references, outcome, error details, and occurrence time.
-- Callbacks are deduplicated by provider event ID and serialized per payment. A valid success callback completes and captures the active hold; a failure callback fails the payment, releases the hold, and records the refund transition. Duplicate or late callbacks are persisted as ignored and cannot repeat a wallet effect. Applying a callback also cancels outstanding automatic retries.
+- Callback route: `POST /api/biller-callbacks/topupnet` (64 KiB body limit; oversized payloads return `413 Payload Too Large`). The verifier signs Unix-seconds timestamp, a period, and the exact raw body with HMAC-SHA256, requires a lowercase 64-character hex signature and a timestamp within 300 seconds, and logs sanitized validation failures without secrets or signatures.
+- Callbacks are deduplicated by provider event ID (including concurrent SQL unique-index handling) and serialized per payment. A valid success callback completes and captures the active hold (with agent commission isolated outside the capture transaction and durably recoverable); a failure callback fails the payment, releases the hold, and records the refund transition. Authenticated callbacks with unknown references are persisted and audited (`UNKNOWN_REFERENCE`); late terminal callbacks distinguish harmless duplicates (`IGNORED_DUPLICATE_TERMINAL`) from conflicting outcomes (`CONFLICT_TERMINAL` + `CallbackOutcomeConflict` audit) without altering financial state. Applying a callback cancels outstanding automatic retries.
 
 ## Configuration
 

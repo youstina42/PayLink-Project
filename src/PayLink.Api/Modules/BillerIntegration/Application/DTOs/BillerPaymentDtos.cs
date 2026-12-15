@@ -16,6 +16,12 @@ public sealed record BillerPaymentRequestDto(
     IReadOnlyDictionary<string, string> CustomerInputs,
     string? ProviderReference = null);
 
+public sealed record BillerPaymentStatusRequestDto(
+    Guid ServiceId,
+    string ClientReference,
+    IReadOnlyDictionary<string, string> CustomerInputs,
+    string? ProviderReference = null);
+
 public sealed record BillerPaymentResultDto(
     BillerPaymentOutcome Outcome,
     string? ProviderReference,

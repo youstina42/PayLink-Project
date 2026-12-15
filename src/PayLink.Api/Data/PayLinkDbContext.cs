@@ -1,12 +1,45 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Metadata;
 
 namespace PayLink.Api.Data;
 
 public class PayLinkDbContext : DbContext
 {
+    private static long _inMemoryHistorySequence;
+
     public PayLinkDbContext(DbContextOptions<PayLinkDbContext> options)
         : base(options)
     {
+    }
+
+    public override int SaveChanges(bool acceptAllChangesOnSuccess)
+    {
+        AssignInMemoryHistorySequences();
+        return base.SaveChanges(acceptAllChangesOnSuccess);
+    }
+
+    public override Task<int> SaveChangesAsync(
+        bool acceptAllChangesOnSuccess,
+        CancellationToken cancellationToken = default)
+    {
+        AssignInMemoryHistorySequences();
+        return base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
+    }
+
+    private void AssignInMemoryHistorySequences()
+    {
+        if (Database.IsRelational())
+        {
+            return;
+        }
+
+        foreach (var entry in ChangeTracker.Entries<PaymentHistoryEvent>())
+        {
+            if (entry.State == EntityState.Added && entry.Entity.SequenceNumber is null)
+            {
+                entry.Entity.SequenceNumber = Interlocked.Increment(ref _inMemoryHistorySequence);
+            }
+        }
     }
 
     // Tables
@@ -227,6 +260,10 @@ public class PayLinkDbContext : DbContext
             .IsUnique();
 
         modelBuilder.Entity<Payment>()
+            .Property(x => x.ProviderReference)
+            .HasMaxLength(128);
+
+        modelBuilder.Entity<Payment>()
             .HasOne<Customer>()
             .WithMany()
             .HasForeignKey(x => x.CustomerId);
@@ -298,10 +335,23 @@ public class PayLinkDbContext : DbContext
             .HasForeignKey<IdempotencyKey>(x => x.PaymentId);
 
         // Payment history and retries
+        modelBuilder.HasSequence<long>("PaymentHistorySequence")
+            .StartsAt(1L)
+            .IncrementsBy(1);
+
         modelBuilder.Entity<PaymentHistoryEvent>()
             .HasOne<Payment>()
             .WithMany()
             .HasForeignKey(x => x.PaymentId);
+
+        modelBuilder.Entity<PaymentHistoryEvent>()
+            .Property(x => x.SequenceNumber)
+            .ValueGeneratedOnAdd()
+            .HasDefaultValueSql("NEXT VALUE FOR [PaymentHistorySequence]")
+            .Metadata.SetAfterSaveBehavior(PropertySaveBehavior.Ignore);
+
+        modelBuilder.Entity<PaymentHistoryEvent>()
+            .HasIndex(x => new { x.PaymentId, x.SequenceNumber });
 
         modelBuilder.Entity<RetryAttempt>()
             .HasOne<Payment>()
@@ -325,6 +375,11 @@ public class PayLinkDbContext : DbContext
             .HasOne<Payment>()
             .WithMany()
             .HasForeignKey(x => x.PaymentId);
+
+        modelBuilder.Entity<RefundRequest>()
+            .HasIndex(x => x.PaymentId)
+            .IsUnique()
+            .HasFilter("[Status] IN ('PENDING', 'APPROVED')");
 
         modelBuilder.Entity<RefundRequest>()
             .HasOne<Customer>()

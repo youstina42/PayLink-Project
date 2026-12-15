@@ -391,18 +391,44 @@ public sealed class ProductionFinancialLifecycleSqlServerIntegrationTests
 
         await Task.WhenAll(tasks).WaitAsync(TestTimeout, cancellation.Token);
 
+        // Deliver a conflicting opposite-outcome callback after terminal settlement.
+        var conflictingOutcome = callbackOutcome == NormalizedBillerCallbackOutcome.Succeeded
+            ? NormalizedBillerCallbackOutcome.Failed
+            : NormalizedBillerCallbackOutcome.Succeeded;
+        var conflictingCallback = CreateTopUpNetCallback(
+            $"evt-conflict-{Guid.NewGuid():N}",
+            clientReference,
+            conflictingOutcome,
+            clock.GetUtcNow());
+        await using (var conflictScope = provider.CreateAsyncScope())
+        {
+            var handoff = conflictScope.ServiceProvider.GetRequiredService<ITopUpNetCallbackHandoff>();
+            await handoff.HandoffAsync(conflictingCallback, cancellation.Token);
+        }
+
         await using var verify = database.CreateContext();
         var payment = await verify.Payments.AsNoTracking()
             .SingleAsync(item => item.Id == initialOutcome.Payment.PaymentId, cancellation.Token);
         var hold = await verify.FundsHolds.AsNoTracking()
             .SingleAsync(item => item.PaymentId == payment.Id, cancellation.Token);
 
+        var expectedAppliedOutcome = callbackOutcome == NormalizedBillerCallbackOutcome.Succeeded
+            ? "APPLIED_SUCCESS"
+            : "APPLIED_FAILURE";
         var callbackRows = await verify.Callbacks.AsNoTracking()
             .Where(item => item.PaymentId == payment.Id)
             .ToListAsync(cancellation.Token);
-        Assert.Equal(2, callbackRows.Count);
-        Assert.Single(callbackRows, item => item.Outcome.StartsWith("APPLIED_", StringComparison.Ordinal));
-        Assert.Single(callbackRows, item => item.Outcome == "IGNORED_TERMINAL");
+        Assert.Equal(3, callbackRows.Count);
+        Assert.Equal(3, callbackRows.Select(item => item.ProviderEventId).Distinct(StringComparer.Ordinal).Count());
+        Assert.Single(callbackRows, item => item.Outcome == expectedAppliedOutcome);
+        Assert.Single(callbackRows, item => item.Outcome == "IGNORED_DUPLICATE_TERMINAL");
+        Assert.Single(callbackRows, item =>
+            item.ProviderEventId == conflictingCallback.EventId &&
+            item.Outcome == "CONFLICT_TERMINAL");
+        Assert.Equal(1, await verify.AuditLogEntries.AsNoTracking()
+            .CountAsync(item => item.EntityType == "Payment" &&
+                                item.EntityId == payment.Id &&
+                                item.Action == "CallbackOutcomeConflict", cancellation.Token));
 
         var customerEntries = await verify.LedgerEntries.AsNoTracking()
             .Where(item => item.WalletId == customer.WalletId)

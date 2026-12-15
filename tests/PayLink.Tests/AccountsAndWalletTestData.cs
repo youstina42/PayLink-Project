@@ -1,3 +1,5 @@
+using System.Data;
+using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using PayLink.Api.Data;
 
@@ -179,6 +181,64 @@ internal static class AccountsAndWalletTestData
         });
 
         await dbContext.SaveChangesAsync();
+        return new PaymentFixture(paymentId);
+    }
+
+    public static async Task<PaymentFixture> CreatePaymentForPreBatch2SchemaAsync(
+        PayLinkDbContext dbContext,
+        Guid customerId,
+        string state,
+        decimal amount = 100m,
+        decimal fee = 0m,
+        decimal commissionAmount = 0m,
+        Guid? agentId = null)
+    {
+        var billerId = Guid.NewGuid();
+        var serviceId = Guid.NewGuid();
+        var paymentId = Guid.NewGuid();
+        var reference = $"TEST-{Guid.NewGuid():N}";
+        var total = amount + fee;
+        var now = DateTime.UtcNow;
+
+        dbContext.Billers.Add(new Biller
+        {
+            Id = billerId,
+            Code = $"TEST-{Guid.NewGuid():N}",
+            Name = $"Test biller {Guid.NewGuid():N}",
+            ServiceType = "Utility",
+            Protocol = "REST",
+            Status = "ACTIVE",
+            AdapterKey = "test"
+        });
+        dbContext.BillerServices.Add(new BillerService
+        {
+            Id = serviceId,
+            BillerId = billerId,
+            Name = "Test service",
+            MinAmount = 1m,
+            MaxAmount = 10000m,
+            Status = "ACTIVE"
+        });
+        await dbContext.SaveChangesAsync();
+
+        // Seed only the 18 columns that existed on [PAYMENTS] prior to Batch 2
+        // (migration 20261208213040_AccountsAndWalletRegistrationAndLimits).
+        var agentIdParam = new SqlParameter("@agentId", SqlDbType.UniqueIdentifier)
+        {
+            Value = (object?)agentId ?? DBNull.Value
+        };
+        await dbContext.Database.ExecuteSqlInterpolatedAsync(
+            $"""
+            INSERT INTO [PAYMENTS] (
+                [Id], [Reference], [CustomerId], [AgentId], [ServiceId], [InquiryId], [BatchFileId],
+                [Amount], [Fee], [Total], [CommissionAmount], [State], [RejectionReason],
+                [AwaitingReconciliation], [MinAmountSnapshot], [MaxAmountSnapshot], [CreatedAt], [UpdatedAt])
+            VALUES (
+                {paymentId}, {reference}, {customerId}, {agentIdParam}, {serviceId}, NULL, NULL,
+                {amount}, {fee}, {total}, {commissionAmount}, {state}, NULL,
+                0, 1.00, 10000.00, {now}, {now})
+            """);
+
         return new PaymentFixture(paymentId);
     }
 

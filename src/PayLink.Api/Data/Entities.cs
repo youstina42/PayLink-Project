@@ -173,6 +173,8 @@ public class Payment
     public bool AwaitingReconciliation { get; set; }
     public decimal MinAmountSnapshot { get; set; }
     public decimal MaxAmountSnapshot { get; set; }
+    public string? BillerInputsJson { get; set; }
+    public string? ProviderReference { get; set; }
     public DateTime CreatedAt { get; set; }
     public DateTime UpdatedAt { get; set; }
 
@@ -241,6 +243,7 @@ public class PaymentHistoryEvent
 {
     public Guid Id { get; set; }
     public Guid PaymentId { get; set; }
+    public long? SequenceNumber { get; set; }
     public string FromState { get; set; } = string.Empty;
     public string ToState { get; set; } = string.Empty;
     public DateTime At { get; set; }

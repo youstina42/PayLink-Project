@@ -30,7 +30,8 @@ public sealed record BillerDispatchRequest(
     decimal Amount,
     decimal Total,
     string Currency,
-    IReadOnlyDictionary<string, string> Inputs);
+    IReadOnlyDictionary<string, string> Inputs,
+    string? ProviderReference = null);
 
 /// <summary>
 /// The normalized biller response. Adapters translate protocol-specific replies
@@ -52,6 +53,6 @@ public sealed record BillerDispatchResult(
     public static BillerDispatchResult Unknown(string errorCode, string message) =>
         new(BillerDispatchStatus.Unknown, null, errorCode, message, null);
 
-    public static BillerDispatchResult Pending(string? message = null) =>
-        new(BillerDispatchStatus.Pending, null, null, message, message);
+    public static BillerDispatchResult Pending(string? message = null, string? providerReference = null) =>
+        new(BillerDispatchStatus.Pending, providerReference, null, message, message);
 }

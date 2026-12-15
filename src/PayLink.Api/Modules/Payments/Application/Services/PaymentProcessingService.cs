@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Globalization;
 using System.Runtime.ExceptionServices;
 using System.Text.Json;
@@ -10,6 +9,7 @@ using PayLink.Api.Modules.Payments.Application.DTOs;
 using PayLink.Api.Modules.Payments.Application.Interfaces;
 using PayLink.Api.Modules.Payments.Domain;
 using PayLink.Api.Modules.Payments.Domain.Fraud;
+using PayLink.Api.Modules.Payments.Infrastructure;
 
 namespace PayLink.Api.Modules.Payments.Application.Services;
 
@@ -42,32 +42,37 @@ namespace PayLink.Api.Modules.Payments.Application.Services;
 /// </summary>
 public sealed class PaymentProcessingService : IPaymentProcessingService
 {
-    // Process-local per-customer gate for fraud evaluation. Acquired before the
-    // SQL Server transaction inserts payment rows and held until the transaction
-    // commits or rolls back, preventing a mixed DB-lock/semaphore deadlock.
+    // Process-local reference-counted per-customer gate for fraud evaluation.
+    // Acquired before the SQL Server transaction inserts payment rows and held until
+    // the transaction commits or rolls back, preventing a mixed DB-lock/semaphore deadlock.
     // SQL Server also acquires an ACCOUNTS row lock (see LockCustomerAccountRowAsync)
     // before inserting payment rows for cross-process safety.
-    private static readonly ConcurrentDictionary<Guid, SemaphoreSlim> FraudEvaluationLocks = new();
+    private static readonly KeyedConcurrencyGate<Guid> FraudEvaluationLocks = new();
 
-    // Process-local per-idempotency-key gate. It prevents same-process concurrent
-    // requests from replaying a transient Initiated row that may be rolled back
+    // Process-local reference-counted per-idempotency-key gate. Prevents same-process
+    // concurrent requests from replaying a transient Initiated row that may be rolled back
     // (SQL Server) or removed after a non-fraud evaluation failure (InMemory).
-    // It is not a cross-instance guarantee; SQL Server uses a DB transaction + the
-    // unique idempotency key constraint for cross-instance safety.
-    private static readonly ConcurrentDictionary<string, SemaphoreSlim> IdempotencyKeyLocks = new();
+    private static readonly KeyedConcurrencyGate<string> IdempotencyKeyLocks = new(StringComparer.Ordinal);
+
+    internal static int ActiveFraudLockCount => FraudEvaluationLocks.ActiveCount;
+
+    internal static int ActiveIdempotencyLockCount => IdempotencyKeyLocks.ActiveCount;
 
     private readonly PayLinkDbContext _dbContext;
     private readonly IPaymentExecutionPipeline _executionPipeline;
     private readonly IFraudCheckChain? _fraudCheckChain;
+    private readonly TimeProvider _timeProvider;
 
     public PaymentProcessingService(
         PayLinkDbContext dbContext,
         IPaymentExecutionPipeline executionPipeline,
-        IFraudCheckChain? fraudCheckChain = null)
+        IFraudCheckChain? fraudCheckChain = null,
+        TimeProvider? timeProvider = null)
     {
         _dbContext = dbContext;
         _executionPipeline = executionPipeline;
         _fraudCheckChain = fraudCheckChain;
+        _timeProvider = timeProvider ?? TimeProvider.System;
     }
 
     public async Task<CreatePaymentOutcome> CreatePaymentAsync(
@@ -80,48 +85,41 @@ public sealed class PaymentProcessingService : IPaymentProcessingService
         var effectiveInputs = await ResolveBillerInputsAsync(request, cancellationToken);
         var fingerprint = PaymentRequestFingerprint.Compute(request, effectiveInputs);
 
-        var keyGate = IdempotencyKeyLocks.GetOrAdd(key, _ => new SemaphoreSlim(1, 1));
-        await keyGate.WaitAsync(cancellationToken);
-        try
+        using var keyLease = await IdempotencyKeyLocks.AcquireAsync(key, cancellationToken);
+
+        var existing = await FindIdempotencyKeyAsync(key, cancellationToken);
+        if (existing is not null)
         {
-            var existing = await FindIdempotencyKeyAsync(key, cancellationToken);
-            if (existing is not null)
-            {
-                return await CreateReplayOutcomeAsync(existing, request, fingerprint, cancellationToken);
-            }
-
-            var paymentId = Guid.NewGuid();
-            var now = DateTime.UtcNow;
-            var payment = await BuildPendingPaymentAsync(request, paymentId, now, cancellationToken);
-            var idempotencyKey = BuildIdempotencyKey(key, request.CustomerId, paymentId, fingerprint, now);
-
-            var rejection = await PersistAndEvaluateNewPaymentAsync(
-                payment,
-                idempotencyKey,
-                key,
-                request,
-                fingerprint,
-                cancellationToken);
-
-            if (rejection is not null)
-            {
-                return rejection;
-            }
-
-            // Execute exactly once and only after the key is persisted, so a duplicate
-            // request can never run the money-moving pipeline a second time.
-            await _executionPipeline.ExecuteAsync(paymentId, cancellationToken);
-
-            var persisted = await _dbContext.Payments
-                .AsNoTracking()
-                .SingleAsync(candidate => candidate.Id == paymentId, cancellationToken);
-
-            return new CreatePaymentOutcome(ToResult(persisted), IsReplay: false);
+            return await CreateReplayOutcomeAsync(existing, request, fingerprint, cancellationToken);
         }
-        finally
+
+        var paymentId = Guid.NewGuid();
+        var now = _timeProvider.GetUtcNow().UtcDateTime;
+        var payment = await BuildPendingPaymentAsync(request, effectiveInputs, paymentId, now, cancellationToken);
+        var idempotencyKey = BuildIdempotencyKey(key, request.CustomerId, paymentId, fingerprint, now);
+
+        var rejection = await PersistAndEvaluateNewPaymentAsync(
+            payment,
+            idempotencyKey,
+            key,
+            request,
+            fingerprint,
+            cancellationToken);
+
+        if (rejection is not null)
         {
-            keyGate.Release();
+            return rejection;
         }
+
+        // Execute exactly once and only after the key is persisted, so a duplicate
+        // request can never run the money-moving pipeline a second time.
+        await _executionPipeline.ExecuteAsync(paymentId, cancellationToken);
+
+        var persisted = await _dbContext.Payments
+            .AsNoTracking()
+            .SingleAsync(candidate => candidate.Id == paymentId, cancellationToken);
+
+        return new CreatePaymentOutcome(ToResult(persisted), IsReplay: false);
     }
 
     private async Task<CreatePaymentOutcome?> PersistAndEvaluateNewPaymentAsync(
@@ -133,15 +131,9 @@ public sealed class PaymentProcessingService : IPaymentProcessingService
         CancellationToken cancellationToken)
     {
         var useSqlServerTransaction = _dbContext.Database.IsSqlServer();
-        var fraudGate = _fraudCheckChain is not null
-            ? FraudEvaluationLocks.GetOrAdd(payment.CustomerId, _ => new SemaphoreSlim(1, 1))
+        IDisposable? fraudLease = _fraudCheckChain is not null
+            ? await FraudEvaluationLocks.AcquireAsync(payment.CustomerId, cancellationToken)
             : null;
-        var fraudGateAcquired = false;
-        if (fraudGate is not null)
-        {
-            await fraudGate.WaitAsync(cancellationToken);
-            fraudGateAcquired = true;
-        }
 
         var duplicateKeyConflict = false;
         Exception? duplicateKeyException = null;
@@ -259,10 +251,7 @@ public sealed class PaymentProcessingService : IPaymentProcessingService
         }
         finally
         {
-            if (fraudGateAcquired)
-            {
-                fraudGate!.Release();
-            }
+            fraudLease?.Dispose();
         }
 
         if (duplicateKeyConflict)
@@ -381,6 +370,7 @@ public sealed class PaymentProcessingService : IPaymentProcessingService
 
     private async Task<Payment> BuildPendingPaymentAsync(
         CreatePaymentRequest request,
+        IReadOnlyDictionary<string, string> effectiveInputs,
         Guid paymentId,
         DateTime now,
         CancellationToken cancellationToken)
@@ -390,6 +380,18 @@ public sealed class PaymentProcessingService : IPaymentProcessingService
             .Where(service => service.Id == request.ServiceId)
             .Select(service => new { service.MinAmount, service.MaxAmount })
             .SingleOrDefaultAsync(cancellationToken);
+
+        string? serializedInputs = null;
+        if (effectiveInputs.Count > 0)
+        {
+            var sorted = new SortedDictionary<string, string>(StringComparer.Ordinal);
+            foreach (var pair in effectiveInputs)
+            {
+                sorted[pair.Key] = pair.Value;
+            }
+
+            serializedInputs = JsonSerializer.Serialize(sorted);
+        }
 
         return new Payment
         {
@@ -409,6 +411,7 @@ public sealed class PaymentProcessingService : IPaymentProcessingService
             AwaitingReconciliation = false,
             MinAmountSnapshot = snapshot?.MinAmount ?? 0m,
             MaxAmountSnapshot = snapshot?.MaxAmount ?? 0m,
+            BillerInputsJson = serializedInputs,
             CreatedAt = now,
             UpdatedAt = now
         };

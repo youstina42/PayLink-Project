@@ -13,4 +13,13 @@ public interface IBillerAdapter
     Task<BillerPaymentResultDto> SubmitPaymentAsync(
         BillerPaymentRequestDto request,
         CancellationToken cancellationToken = default);
+
+    Task<BillerPaymentResultDto> QueryPaymentStatusAsync(
+        BillerPaymentStatusRequestDto request,
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult(new BillerPaymentResultDto(
+            BillerPaymentOutcome.Unknown,
+            request.ProviderReference,
+            "STATUS_QUERY_NOT_SUPPORTED",
+            "This biller adapter does not support payment status queries."));
 }

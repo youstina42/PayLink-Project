@@ -17,4 +17,13 @@ public interface IBillerAdapter
     Task<BillerDispatchResult> SendAsync(
         BillerDispatchRequest request,
         CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Queries the biller for the authoritative status of a previously submitted payment
+    /// without resubmitting a new payment request.
+    /// </summary>
+    Task<BillerDispatchResult> QueryStatusAsync(
+        BillerDispatchRequest request,
+        CancellationToken cancellationToken = default) =>
+        SendAsync(request, cancellationToken);
 }

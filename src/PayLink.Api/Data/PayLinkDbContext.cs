@@ -121,6 +121,14 @@ public class PayLinkDbContext : DbContext
             .Property(x => x.EmailAddress)
             .HasMaxLength(320);
         modelBuilder.Entity<Customer>()
+            .HasIndex(x => x.MobileNumber)
+            .IsUnique()
+            .HasFilter("[MobileNumber] IS NOT NULL");
+        modelBuilder.Entity<Customer>()
+            .HasIndex(x => x.EmailAddress)
+            .IsUnique()
+            .HasFilter("[EmailAddress] IS NOT NULL");
+        modelBuilder.Entity<Customer>()
             .HasIndex(x => x.RegistrationOperationId)
             .IsUnique()
             .HasFilter("[RegistrationOperationId] IS NOT NULL");
@@ -255,6 +263,9 @@ public class PayLinkDbContext : DbContext
             .HasOne<Customer>()
             .WithMany()
             .HasForeignKey(x => x.CustomerId);
+        modelBuilder.Entity<BillInquiry>()
+            .Property(x => x.ProviderReference)
+            .HasMaxLength(128);
 
         // Payments
         modelBuilder.Entity<Payment>()
@@ -392,6 +403,11 @@ public class PayLinkDbContext : DbContext
             .HasOne<User>()
             .WithMany()
             .HasForeignKey(x => x.ApprovedBy)
+            .IsRequired(false);
+        modelBuilder.Entity<RefundRequest>()
+            .HasOne<User>()
+            .WithMany()
+            .HasForeignKey(x => x.DecidedBy)
             .IsRequired(false);
 
         // Limits

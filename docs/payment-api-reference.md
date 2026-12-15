@@ -1,9 +1,9 @@
 # Payment-related API reference
 
-This inventory separates routes actually mapped by the application host from
-module endpoint mappings that are implemented in code but are not registered by
-the host. Route behavior and DTO names below come from the endpoint handlers and
-their service contracts, not from the student brief.
+This inventory documents the routes mapped by the production application host.
+Route behavior and DTO names below come from the endpoint handlers and their
+service contracts, not from the student brief. The complete method/path/purpose/
+authorization/implementation list is in [api-endpoint-inventory.md](./api-endpoint-inventory.md).
 JSON request/response field names use ASP.NET Core's web JSON defaults
 (camelCase); DTO names below use their C# type names.
 
@@ -19,12 +19,15 @@ errors without exposing internal exception details, and CORS is allowlisted
 through `Cors:AllowedOrigins` (including `http://localhost:5173` and
 `https://localhost:5173` in Development).
 
-The Accounts and Wallet and Fees and Commissions mappings are mapped by
+The Accounts and Wallet, Fees and Commissions, Payments, and daily report
+mappings are registered by
 `Program.cs` (`MapAccountsAndWalletEndpoints()` and
-`MapFeesAndCommissionsEndpoints()`), and their detailed DTO contracts are
-documented in [person1-api.md](./person1-api.md) and
-[person1-openapi.proposed.yaml](./person1-openapi.proposed.yaml). No payment
-creation or payment inquiry/status HTTP endpoint exists yet in the source.
+`MapFeesAndCommissionsEndpoints()`, `MapPaymentEndpoints()`, and
+`MapDailyTotalsReportEndpoints()`). Protected operations use the generated
+HTTP Bearer JWT security scheme. Their contracts are documented in
+[api-endpoint-inventory.md](./api-endpoint-inventory.md); the older
+[person1-openapi.proposed.yaml](./person1-openapi.proposed.yaml) remains a
+historical proposal and is not the production contract.
 
 The runtime OpenAPI output is not a complete replacement for this inventory:
 the Biller Catalog endpoints return `IResult` through a shared helper and do not
@@ -126,17 +129,18 @@ records.
 
 ### Authentication, Reconciliation, Accounts/Wallet, and Fees/Commissions
 
-- `POST /api/auth/token` issues JWT bearer tokens for active non-`System` user
+- `POST /api/auth/token` issues JWT bearer tokens for non-`System` user
   accounts (`Customer`, `Agent`, `Admin`, `Support`, `SupportEmployee`) with
-  valid PBKDF2 password hashes.
+  valid password hashes. It supports persisted `UserId` compatibility and
+  normalized email/mobile identifiers. `GET /api/auth/me` validates the
+  authenticated identity against persisted user data.
 - `/api/reconciliation/*` routes require `Admin`, `Support`, or
   `SupportEmployee` JWT authorization (see
   [notifications-and-reconciliation.md](./notifications-and-reconciliation.md)).
-- `/api/accounts/*`, `/api/fees/*`, and `/api/admin/fees/*` (20 operations,
-  with the simulated-card top-up route mapped only in Development/Testing) are
-  registered by `Program.cs` and documented in
-  [person1-api.md](./person1-api.md) and
-  [person1-openapi.proposed.yaml](./person1-openapi.proposed.yaml).
+- `/api/accounts/*`, `/api/admin/customers`, `/api/admin/audit-logs`,
+  `/api/fees/*`, and `/api/admin/fees/*` are registered by `Program.cs`.
+  Their exact methods, authorization, and implementation locations are in the
+  [endpoint inventory](./api-endpoint-inventory.md).
 
 ### Health check
 
@@ -144,19 +148,60 @@ records.
 `{ "status": "Healthy", "database": "Connected" }` when the database is
 reachable, otherwise 503 with an empty body.
 
-## Payment Processing HTTP/API gaps
+## Bill inquiries and Payment Processing
 
-There are no HTTP endpoints for payment creation, bill inquiry, payment status,
-payment search, or payment retry. The following are internal application types,
-not REST DTOs:
+| Method and route | Request | Authorization | Success | Important errors |
+|---|---|---|---:|---|
+| `POST /api/payments/inquiries` | `CreateBillInquiryRequest` (`CustomerId`, `ServiceId`, `Inputs`) | Customer or Agent; persisted actor/profile and ownership checked | 201 | 400, 401, 403, 404, 501, 502, 504 |
+| `POST /api/payments` | `CreatePaymentApiRequest` (`ServiceId`, `Amount`, `IdempotencyKey`, optional `InquiryId`, `Inputs`, Agent target `CustomerId`) | Customer or Agent; body actor/role values are ignored and actor is derived from claims | 201 new / 200 replay | 400, 401, 403, 409 |
+| `GET /api/payments/{paymentId}` | Payment GUID | Owner customer, processing agent, Admin, Support, SupportEmployee | 200 | 401, 403, 404 |
+| `GET /api/payments/by-reference/{reference}` | PayLink reference | Same as payment details | 200 | 401, 403, 404 |
+| `GET /api/payments` | Optional `page`, `pageSize`, `state`, `fromUtc`, `toUtc`, `customerId` | Customer/Agent history is scoped; staff may query all history | 200 | 400, 401, 403 |
 
-- `CreatePaymentRequest` and `PaymentResult` in
-  [PaymentProcessingDtos.cs](../src/PayLink.Api/Modules/Payments/Application/DTOs/PaymentProcessingDtos.cs).
-- `IPaymentProcessingService.CreatePaymentAsync` in
-  [IPaymentProcessingService.cs](../src/PayLink.Api/Modules/Payments/Application/Interfaces/IPaymentProcessingService.cs).
+Inquiry validation uses the persisted active service and actual configured
+adapter. Required fields are normalized and validated before the adapter call.
+Provider timeouts use `Payments:BillerTimeout`; unsupported adapters return
+501, provider failures are sanitized, and inquiry records expire after ten
+minutes. Inquiries do not hold, debit, or otherwise move wallet funds. A payment
+linked to an inquiry must use its saved amount and fee/total snapshots, inputs,
+and provider reference. It delegates all wallet movement and biller execution
+to `PaymentProcessingService` and the existing execution pipeline.
 
-Consequently, no HTTP method, route, HTTP auth policy, status code, or HTTP
-mapping for `PaymentIdempotencyConflictException` is currently implemented.
-`docs/payment-idempotency.md`'s 409 note is a future API mapping only. The
-Accounts and Wallet refund-request endpoints concern refunds of completed
-payments and are distinct from the failed-payment hold release state transition.
+Payment details include ordered state history with sanitized provider response
+text and associated payment ledger rows. Customer payment history cannot expose
+another customer's records. An identical idempotent retry returns the original
+payment with `Idempotent-Replay: true`; conflicting details with the same key
+return 409. No HTTP endpoint exposes arbitrary credit, hold, capture, or release
+operations. There is no manual retry endpoint.
+
+## Daily totals reporting and accounting decisions
+
+`GET /api/admin/reports/daily-totals?date=YYYY-MM-DD` is Admin-only. Date
+boundaries are UTC and half-open: `[date 00:00:00Z, next date 00:00:00Z)`.
+Payment counts are based on payment creation time. `Completed` is successful,
+including payments with a later full customer refund (refund does not erase
+that the bill was successfully paid). `Failed`, `Rejected`, and the existing
+`Refunded` state (failed payment funds released) count as failures; pending and
+`Unknown` states are included in total payments but not either final outcome
+count.
+
+Earned service fees use each completed payment's historical `Fee` snapshot.
+When an actual persisted `REFUND` ledger entry is linked to a completed payment,
+the full-payment refund returns the full total, so that payment contributes no
+net earned service fee. No current fee rule is used to recompute historical
+fees. Commission totals use actual `COMMISSION` ledger entries tied through
+`AgentCommission` to a payment and agent, grouped by the ledger entry's own
+UTC posting time (not by the payment's creation date). Each qualifying
+commission ledger entry is counted once; the schema enforces a one-to-one
+commission-to-ledger association and a single commission record per payment.
+This repository does not persist a separate platform revenue ledger: payment
+fee snapshots and customer refund ledger entries provide the auditable fee
+basis needed by this report. Commission credits remain counted as paid unless
+a corresponding financial reversal is recorded; no speculative clawback is
+inferred.
+
+Payment counts and earned fee snapshots use payment creation time; commission
+credits use their ledger posting time. All day boundaries are UTC and
+half-open. The report uses database-side counts, sums, and biller grouping,
+returns exact decimal values, and returns zero totals and an empty failure
+list for an empty date.

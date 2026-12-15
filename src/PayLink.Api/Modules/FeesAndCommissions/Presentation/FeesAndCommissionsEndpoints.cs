@@ -66,6 +66,136 @@ public static class FeesAndCommissionsEndpoints
             .ProducesProblem(StatusCodes.Status409Conflict)
             .ProducesProblem(StatusCodes.Status500InternalServerError);
 
+        app.MapGet("/api/admin/fees/rules",
+                async Task<IResult> (
+                    IFeesAndCommissionsService service,
+                    HttpContext context,
+                    ILoggerFactory loggerFactory,
+                    CancellationToken cancellationToken) =>
+                {
+                    if (!TryGetActorId(context.User, out var actorId))
+                    {
+                        return FeesAndCommissionsApiErrors.Unauthorized(context);
+                    }
+
+                    return await FeesAndCommissionsApiErrors.ExecuteAsync(
+                        async () => (await service.GetFeeRulesAsync(actorId, cancellationToken))
+                            .Select(ToResponse)
+                            .ToArray(),
+                        TypedResults.Ok,
+                        context,
+                        loggerFactory.CreateLogger(nameof(FeesAndCommissionsEndpoints)),
+                        cancellationToken);
+                })
+            .RequireAuthorization(policy => policy.RequireRole("Admin"))
+            .WithName("GetFeeRules")
+            .WithSummary("List configured fee rules")
+            .WithDescription("Returns persisted fee rules in service and rule identifier order.")
+            .Produces<FeeRuleApiResponse[]>(StatusCodes.Status200OK)
+            .ProducesProblem(StatusCodes.Status401Unauthorized)
+            .ProducesProblem(StatusCodes.Status403Forbidden)
+            .ProducesProblem(StatusCodes.Status500InternalServerError);
+
+        app.MapGet("/api/admin/fees/rules/{feeRuleId:guid}",
+                async Task<IResult> (
+                    Guid feeRuleId,
+                    IFeesAndCommissionsService service,
+                    HttpContext context,
+                    ILoggerFactory loggerFactory,
+                    CancellationToken cancellationToken) =>
+                {
+                    if (!TryGetActorId(context.User, out var actorId))
+                    {
+                        return FeesAndCommissionsApiErrors.Unauthorized(context);
+                    }
+
+                    return await FeesAndCommissionsApiErrors.ExecuteAsync(
+                        async () => await service.GetFeeRuleAsync(feeRuleId, actorId, cancellationToken),
+                        result => result is null
+                            ? FeesAndCommissionsApiErrors.NotFound(context)
+                            : TypedResults.Ok(ToResponse(result)),
+                        context,
+                        loggerFactory.CreateLogger(nameof(FeesAndCommissionsEndpoints)),
+                        cancellationToken);
+                })
+            .RequireAuthorization(policy => policy.RequireRole("Admin"))
+            .WithName("GetFeeRule")
+            .WithSummary("Get a fee rule")
+            .WithDescription("Returns one persisted fee rule by identifier.")
+            .Produces<FeeRuleApiResponse>(StatusCodes.Status200OK)
+            .ProducesProblem(StatusCodes.Status401Unauthorized)
+            .ProducesProblem(StatusCodes.Status403Forbidden)
+            .ProducesProblem(StatusCodes.Status404NotFound)
+            .ProducesProblem(StatusCodes.Status500InternalServerError);
+
+        app.MapPost("/api/admin/fees/rules",
+                async Task<IResult> (
+                    CreateFeeRuleApiRequest request,
+                    IFeesAndCommissionsService service,
+                    IAccountsAndWalletActorContext actorContext,
+                    HttpContext context,
+                    ILoggerFactory loggerFactory,
+                    CancellationToken cancellationToken) =>
+                {
+                    if (request is null)
+                    {
+                        return FeesAndCommissionsApiErrors.BadRequest(context, "A request body is required.");
+                    }
+
+                    if (!TryGetActorId(context.User, out var actorId))
+                    {
+                        return FeesAndCommissionsApiErrors.Unauthorized(context);
+                    }
+
+                    if (!TryParseRuleType(request.Type, out var type))
+                    {
+                        return FeesAndCommissionsApiErrors.BadRequest(context,
+                            "Type must be Fixed, Percentage, or Tiered.");
+                    }
+
+                    if (!actorContext.IsAuthenticated ||
+                        actorContext.UserId != actorId ||
+                        !string.Equals(actorContext.Role, context.User.FindFirstValue(ClaimTypes.Role)
+                            ?? context.User.FindFirstValue("role"), StringComparison.OrdinalIgnoreCase))
+                    {
+                        return FeesAndCommissionsApiErrors.Forbidden(context);
+                    }
+
+                    return await FeesAndCommissionsApiErrors.ExecuteAsync(
+                        async () =>
+                        {
+                            var result = await service.CreateFeeRuleAsync(
+                                new CreateFeeRuleRequest(
+                                    request.ServiceId,
+                                    actorId,
+                                    type,
+                                    request.Value,
+                                    request.MinimumFee,
+                                    request.Tiers,
+                                    request.Reason),
+                                cancellationToken);
+                            return TypedResults.Created(
+                                $"/api/admin/fees/rules/{result.FeeRuleId}",
+                                ToResponse(result));
+                        },
+                        result => result,
+                        context,
+                        loggerFactory.CreateLogger(nameof(FeesAndCommissionsEndpoints)),
+                        cancellationToken);
+                })
+            .RequireAuthorization(policy => policy.RequireRole("Admin"))
+            .ValidateRequest<CreateFeeRuleApiRequest>()
+            .WithName("CreateFeeRule")
+            .WithSummary("Create a fee rule")
+            .WithDescription("Creates the sole fee rule for an active service and records the configuration audit atomically.")
+            .Produces<FeeRuleApiResponse>(StatusCodes.Status201Created)
+            .ProducesProblem(StatusCodes.Status400BadRequest)
+            .ProducesProblem(StatusCodes.Status401Unauthorized)
+            .ProducesProblem(StatusCodes.Status403Forbidden)
+            .ProducesProblem(StatusCodes.Status404NotFound)
+            .ProducesProblem(StatusCodes.Status409Conflict)
+            .ProducesProblem(StatusCodes.Status500InternalServerError);
+
         app.MapPut("/api/admin/fees/rules/{feeRuleId:guid}",
                 async Task<IResult> (
                     Guid feeRuleId,
@@ -347,6 +477,9 @@ public static class FeesAndCommissionsEndpoints
     private static PromotionApiResponse ToResponse(PromotionDto promotion) =>
         new(promotion.PromotionId, promotion.BillerId, promotion.StartDate, promotion.EndDate);
 
+    private static FeeRuleApiResponse ToResponse(FeeRuleDto rule) =>
+        new(rule.FeeRuleId, rule.ServiceId, rule.Type.ToString(), rule.Value, rule.MinimumFee, rule.Tiers);
+
     private static RouteHandlerBuilder ValidateRequest<TRequest>(this RouteHandlerBuilder builder)
         where TRequest : class =>
         builder.AddEndpointFilter(async (context, next) =>
@@ -398,7 +531,10 @@ internal static class FeesAndCommissionsApiErrors
     private static readonly HashSet<string> ConflictMessages = new(StringComparer.Ordinal)
     {
         "The biller service or its biller is inactive.",
-        "The promotion period overlaps an existing promotion."
+        "The promotion period overlaps an existing promotion.",
+        "A fee rule is already configured for this service.",
+        "The service has multiple fee rules; resolve the configuration before provisioning.",
+        "The service has multiple fee rules; resolve the configuration before updating it."
     };
 
     public static async Task<IResult> ExecuteAsync<T>(

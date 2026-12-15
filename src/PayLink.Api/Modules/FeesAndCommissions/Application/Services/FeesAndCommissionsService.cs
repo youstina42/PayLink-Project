@@ -200,6 +200,94 @@ public sealed class FeesAndCommissionsService : IFeesAndCommissionsService
         }, cancellationToken);
     }
 
+    public async Task<IReadOnlyList<FeeRuleDto>> GetFeeRulesAsync(
+        Guid actorUserId,
+        CancellationToken cancellationToken = default)
+    {
+        await EnsureAdministratorAsync(actorUserId, cancellationToken);
+        var rules = await _repository.Query<FeeRule>()
+            .AsNoTracking()
+            .OrderBy(item => item.ServiceId)
+            .ThenBy(item => item.Id)
+            .ToListAsync(cancellationToken);
+        return rules.Select(ToFeeRuleDto).ToArray();
+    }
+
+    public async Task<FeeRuleDto?> GetFeeRuleAsync(
+        Guid feeRuleId,
+        Guid actorUserId,
+        CancellationToken cancellationToken = default)
+    {
+        if (feeRuleId == Guid.Empty)
+        {
+            throw new ArgumentException("Fee rule ID is required.", nameof(feeRuleId));
+        }
+
+        await EnsureAdministratorAsync(actorUserId, cancellationToken);
+        var rule = await _repository.Query<FeeRule>()
+            .AsNoTracking()
+            .SingleOrDefaultAsync(item => item.Id == feeRuleId, cancellationToken);
+        return rule is null ? null : ToFeeRuleDto(rule);
+    }
+
+    public async Task<FeeRuleDto> CreateFeeRuleAsync(
+        CreateFeeRuleRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        var configuration = new FeeRuleConfiguration(
+            request.Type, request.Value, request.MinimumFee, request.Tiers);
+
+        try
+        {
+            return await _walletRepository.ExecuteInTransactionAsync(async ct =>
+            {
+                var actor = await EnsureAdministratorAsync(request.ActorUserId, ct);
+                var reason = RequiredText(request.Reason, nameof(request.Reason));
+                ValidateFeeRuleConfiguration(configuration);
+                await GetActiveServiceAsync(request.ServiceId, ct);
+                var existingCount = await _repository.Query<FeeRule>()
+                    .CountAsync(item => item.ServiceId == request.ServiceId, ct);
+                if (existingCount > 0)
+                {
+                    throw new InvalidOperationException(
+                        "A fee rule is already configured for this service.");
+                }
+
+                var rule = new FeeRule
+                {
+                    Id = Guid.NewGuid(),
+                    ServiceId = request.ServiceId,
+                    Type = request.Type.ToString(),
+                    Value = request.Value,
+                    MinFee = request.MinimumFee,
+                    Tiers = request.Tiers
+                };
+                _repository.Add(rule);
+                _repository.Add(new AuditLogEntry
+                {
+                    Id = Guid.NewGuid(),
+                    ActorUserId = actor.Id,
+                    ActorType = "USER",
+                    Action = "FeeRuleCreated",
+                    EntityType = "FeeRule",
+                    EntityId = rule.Id,
+                    Why = reason,
+                    OldValue = null,
+                    NewValue = SerializeFeeRule(rule),
+                    At = _timeProvider.GetUtcNow().UtcDateTime
+                });
+                return ToFeeRuleDto(rule);
+            }, cancellationToken);
+        }
+        catch (DbUpdateException exception) when (IsFeeRuleServiceUniqueConstraintViolation(exception))
+        {
+            throw new InvalidOperationException(
+                "A fee rule is already configured for this service.",
+                exception);
+        }
+    }
+
     public async Task<IReadOnlyList<PromotionDto>> GetPromotionsAsync(
         Guid actorUserId,
         Guid? billerId = null,
@@ -835,6 +923,20 @@ public sealed class FeesAndCommissionsService : IFeesAndCommissionsService
         for (Exception? current = exception; current is not null; current = current.InnerException)
         {
             if (current is SqlException { Number: 2601 or 2627 })
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool IsFeeRuleServiceUniqueConstraintViolation(DbUpdateException exception)
+    {
+        for (Exception? current = exception; current is not null; current = current.InnerException)
+        {
+            if (current is SqlException { Number: 2601 or 2627 } &&
+                current.Message.Contains("IX_FEE_RULES_ServiceId", StringComparison.OrdinalIgnoreCase))
             {
                 return true;
             }

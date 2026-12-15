@@ -1,19 +1,16 @@
 openapi: 3.0.3
 info:
-  title: PayLink Person 1 API mappings
-  version: 1.0.0
+  title: PayLink Person 1 API mappings (Historical proposal)
+  version: 0.1.0
   description: >-
-    Contract for the 20 Accounts and Wallet and Fees and Commissions endpoint
-    mappings implemented in module presentation code. These mappings are not
-    registered by the production Program.cs. A production authentication
-    provider, middleware, and endpoint registration remain required. No
-    production authentication scheme is specified by this document. UUIDs in
-    examples are shape-only placeholders, not actual persisted customer,
-    biller, service, fee-rule, or promotion identifiers.
-x-contract-status: Implemented module mappings; not registered in production.
-x-authentication-status: >-
-  Protected mappings require an authenticated principal and use the listed
-  role/ownership policies. Production authentication is not configured.
+    Historical proposal retained for reference only. It is not the current
+    API contract and must not be used by clients or deployment tooling. The
+    production application's generated OpenAPI document at /openapi/v1.json
+    reflects registered routes and JWT security. See api-endpoint-inventory.md
+    for the current route inventory. UUIDs in examples are shape-only
+    placeholders.
+x-contract-status: Deprecated historical proposal; not authoritative.
+x-authentication-status: Use the generated production-host OpenAPI document.
 x-openapi-comparison: >-
   Operation paths, methods, operation IDs, and declared response statuses are
   checked against the generated OpenAPI document from the isolated Testing

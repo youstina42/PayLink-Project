@@ -211,6 +211,9 @@ namespace PayLink.Api.Migrations
                     b.Property<Guid>("CustomerId")
                         .HasColumnType("uniqueidentifier");
 
+                    b.Property<DateTime>("ExpiresAtUtc")
+                        .HasColumnType("datetime2");
+
                     b.Property<decimal>("Fee")
                         .HasPrecision(18, 2)
                         .HasColumnType("decimal(18,2)");
@@ -218,6 +221,10 @@ namespace PayLink.Api.Migrations
                     b.Property<string>("FieldValues")
                         .IsRequired()
                         .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("ProviderReference")
+                        .HasMaxLength(128)
+                        .HasColumnType("nvarchar(128)");
 
                     b.Property<Guid>("ServiceId")
                         .HasColumnType("uniqueidentifier");
@@ -373,6 +380,14 @@ namespace PayLink.Api.Migrations
                     b.HasIndex("RegistrationOperationId")
                         .IsUnique()
                         .HasFilter("[RegistrationOperationId] IS NOT NULL");
+
+                    b.HasIndex("EmailAddress")
+                        .IsUnique()
+                        .HasFilter("[EmailAddress] IS NOT NULL");
+
+                    b.HasIndex("MobileNumber")
+                        .IsUnique()
+                        .HasFilter("[MobileNumber] IS NOT NULL");
 
                     b.ToTable("CUSTOMERS", (string)null);
                 });
@@ -958,6 +973,9 @@ namespace PayLink.Api.Migrations
                     b.Property<Guid?>("ApprovedBy")
                         .HasColumnType("uniqueidentifier");
 
+                    b.Property<Guid?>("DecidedBy")
+                        .HasColumnType("uniqueidentifier");
+
                     b.Property<DateTime?>("DecidedAt")
                         .HasColumnType("datetime2");
 
@@ -978,6 +996,8 @@ namespace PayLink.Api.Migrations
                     b.HasKey("Id");
 
                     b.HasIndex("ApprovedBy");
+
+                    b.HasIndex("DecidedBy");
 
                     b.HasIndex("PaymentId")
                         .IsUnique()
@@ -1504,6 +1524,11 @@ namespace PayLink.Api.Migrations
                     b.HasOne("PayLink.Api.Data.User", null)
                         .WithMany()
                         .HasForeignKey("ApprovedBy")
+                        .OnDelete(DeleteBehavior.NoAction);
+
+                    b.HasOne("PayLink.Api.Data.User", null)
+                        .WithMany()
+                        .HasForeignKey("DecidedBy")
                         .OnDelete(DeleteBehavior.NoAction);
 
                     b.HasOne("PayLink.Api.Data.Payment", null)

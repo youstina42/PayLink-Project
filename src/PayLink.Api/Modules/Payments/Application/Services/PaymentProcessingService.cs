@@ -380,6 +380,13 @@ public sealed class PaymentProcessingService : IPaymentProcessingService
             .Where(service => service.Id == request.ServiceId)
             .Select(service => new { service.MinAmount, service.MaxAmount })
             .SingleOrDefaultAsync(cancellationToken);
+        var inquirySnapshot = request.InquiryId is { } inquiryId
+            ? await _dbContext.BillInquiries
+                .AsNoTracking()
+                .Where(inquiry => inquiry.Id == inquiryId)
+                .Select(inquiry => new { inquiry.ProviderReference })
+                .SingleOrDefaultAsync(cancellationToken)
+            : null;
 
         string? serializedInputs = null;
         if (effectiveInputs.Count > 0)
@@ -412,6 +419,7 @@ public sealed class PaymentProcessingService : IPaymentProcessingService
             MinAmountSnapshot = snapshot?.MinAmount ?? 0m,
             MaxAmountSnapshot = snapshot?.MaxAmount ?? 0m,
             BillerInputsJson = serializedInputs,
+            ProviderReference = inquirySnapshot?.ProviderReference,
             CreatedAt = now,
             UpdatedAt = now
         };
@@ -563,6 +571,18 @@ public sealed class PaymentProcessingService : IPaymentProcessingService
             {
                 throw new ArgumentException(
                     "The bill inquiry belongs to a different biller service.",
+                    nameof(request));
+            }
+
+            if (inquiry.ExpiresAtUtc <= _timeProvider.GetUtcNow().UtcDateTime)
+            {
+                throw new ArgumentException("The bill inquiry has expired.", nameof(request));
+            }
+
+            if (request.Amount != inquiry.AmountDue)
+            {
+                throw new ArgumentException(
+                    "The payment amount must match the persisted bill inquiry.",
                     nameof(request));
             }
 

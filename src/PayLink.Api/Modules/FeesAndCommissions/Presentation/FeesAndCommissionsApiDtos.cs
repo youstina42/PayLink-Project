@@ -53,6 +53,31 @@ public sealed record FeeRuleApiResponse(
     decimal MinimumFee,
     string Tiers);
 
+/// <summary>Input for creating a fee rule for an existing active service.</summary>
+public sealed record CreateFeeRuleApiRequest
+{
+    /// <summary>Existing biller service identifier.</summary>
+    public required Guid ServiceId { get; init; }
+
+    /// <summary>Fee calculation type: Fixed, Percentage, or Tiered.</summary>
+    [Required]
+    public required string Type { get; init; }
+
+    /// <summary>Configured fee value, interpreted according to the rule type.</summary>
+    public required decimal Value { get; init; }
+
+    /// <summary>Minimum fee for percentage rules; zero for other supported rules.</summary>
+    public required decimal MinimumFee { get; init; }
+
+    /// <summary>JSON tier definitions; use an empty JSON array when not applicable.</summary>
+    [Required]
+    public required string Tiers { get; init; }
+
+    /// <summary>Reason recorded in the administrator audit log.</summary>
+    [Required]
+    public required string Reason { get; init; }
+}
+
 /// <summary>Request body for creating a biller promotion period.</summary>
 public sealed record CreatePromotionApiRequest
 {

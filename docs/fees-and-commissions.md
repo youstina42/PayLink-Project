@@ -2,7 +2,15 @@
 
 ## Responsibilities and scope
 
-The `FeesAndCommissions` module calculates biller fees from persisted `FeeRule` records, applies biller promotions, supports trusted fee-rule provisioning and administrator updates, and records commissions for completed agent payments. It reuses the shared `PayLinkDbContext` and existing biller, service, payment, wallet, ledger, user, and audit entities. It does not own biller provisioning or payment state transitions. Six HTTP mappings are implemented in the module Presentation layer, but production `Program.cs` does not register them.
+The `FeesAndCommissions` module calculates biller fees from persisted `FeeRule` records, applies biller promotions, supports trusted fee-rule provisioning and administrator list/create/update operations, and records commissions for completed agent payments. It reuses the shared `PayLinkDbContext` and existing biller, service, payment, wallet, ledger, user, and audit entities. It does not own biller provisioning or payment state transitions. Nine module endpoints are registered by the production host: fee quote; fee-rule list, detail, create, and update; and promotion list, detail, create, and update.
+
+Fee-rule creation is Admin-only, requires an active existing service and a
+reason, validates with the same strategy validators as updates, prevents a
+second rule for the service, and writes the audit record in the same
+transaction. The service-level precheck is backed by the existing unique
+`FeeRule.ServiceId` index; a concurrent duplicate is translated to HTTP 409.
+Existing payment rows retain their historical `Fee`, `Total`, and input
+snapshots; a rule update affects future calculations only.
 
 All amounts use `decimal` and EGP. Monetary results are rounded to two decimal places using `MidpointRounding.AwayFromZero`. Percentage values are stored as percentage points: `1.5` means 1.5%, calculated as `amount * (1.5 / 100)`.
 
@@ -161,7 +169,9 @@ These earlier scope measurements are not presented as final Task 4 coverage beca
 ## Limitations and integration blockers
 
 - The biller/service provisioning owner must create active services and call the fee-rule provisioning contract with the required initial values. No biller/service defaults or duplicate billers are created by this module.
-- `Program.cs` does not configure an authentication scheme and no financial or administrative FeesAndCommissions endpoints are exposed. Authentication/authorization integration is required before exposing these operations over HTTP.
+- Public user authentication and Admin route policies are configured in the
+  production host. Fee administration services also check the authenticated
+  actor against persisted user records before reading or mutating rules.
 - The commission operation is an internal service boundary for Payment Processing after it has persisted a completed payment and agent association; Payment Processing remains responsible for payment state transitions.
 - Payment Processing should use `CalculateFeeQuoteAsync` for a non-authoritative quote, call `CalculateFeeAsync` for the payment-time fee, persist the fee and total with the payment, and call `ProcessAgentCommissionAsync` only after a persisted agent payment is completed. The current `Payment` entity has no `FeeRuleId` or `PromotionId` fields; preserving those provenance identifiers requires an agreed existing storage location or a separate schema change, which this module does not introduce.
 - Only EGP is supported by the current requirements and implementation.

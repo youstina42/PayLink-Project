@@ -2,52 +2,35 @@
 
 ## Status
 
-The AccountsAndWallet and FeesAndCommissions Presentation files contain **20 implemented endpoint mappings** (14 AccountsAndWallet, 6 FeesAndCommissions). **Both `MapAccountsAndWalletEndpoints()` and `MapFeesAndCommissionsEndpoints()` are now registered in production [`Program.cs`](../src/PayLink.Api/Program.cs)** along with JWT bearer authentication/authorization, `FeesAndCommissionsOptions` startup validation, `InitialFeeRuleProvisioningOptions` + `InitialFeeRuleProvisioner` DI registration, global `ProblemDetails` exception handling, and origin-allowlisted CORS (`Cors:AllowedOrigins`, including `localhost:5173` in Development). `InitialFeeRuleProvisioner` is intentionally not invoked automatically until real active catalog service IDs are provisioned in a later batch.
+The AccountsAndWallet and FeesAndCommissions modules now expose customer/staff refund management, customer/audit administration, and complete fee-rule administration. Their endpoint mappings are registered in production [`Program.cs`](../src/PayLink.Api/Program.cs), together with JWT bearer authentication/authorization, global `ProblemDetails` handling, allowlisted CORS, bill inquiry/payment routes, and daily totals reporting. See the [production endpoint inventory](./api-endpoint-inventory.md) for all production paths, methods, authorization, and implementation locations.
 
 Protected mappings require valid JWT bearer claims. Their services also validate actor identity and, for privileged financial/administrative operations, the persisted user role/profile. `System` service accounts cannot obtain login tokens via `POST /api/auth/token`.
 
-The isolated Kestrel Testing host in `tests/PayLink.Person1.Api.Tests` continues to verify route metadata and schemas against [`person1-openapi.proposed.yaml`](./person1-openapi.proposed.yaml), while `tests/PayLink.Tests/ProductionHostIntegrationTests.cs` verifies the actual `Program.cs` host wiring, JWT RBAC, CORS, `ProblemDetails`, options binding, and real `PaymentBillerAdapter` selection.
+The isolated Testing host verifies module OpenAPI route metadata, while
+`tests/PayLink.Tests/ProductionHostIntegrationTests.cs` verifies actual
+`Program.cs` wiring, JWT RBAC, CORS, safe errors, generated bearer security
+metadata, payment/report endpoints, and real `PaymentBillerAdapter` selection.
 
 ## Implemented mappings
 
-`customerId`, `feeRuleId`, `refundRequestId`, and `promotionId` are GUID route parameters. Actor IDs are derived from the authenticated principal rather than accepted from request bodies.
+`customerId`, `feeRuleId`, `refundRequestId`, and `promotionId` are GUID route
+parameters. Actor IDs are derived from authenticated principals rather than
+accepted from request bodies. The old 20-operation table has been replaced by
+the current complete [endpoint inventory](./api-endpoint-inventory.md).
 
-| Method and path | Operation ID | Access rule | Success | Documented error statuses |
-|---|---|---|---:|---|
-| `POST /api/accounts/customers` | `RegisterCustomer` | Anonymous registration mapping; production abuse controls/auth policy remain to be decided | 201 | 400, 409, 500 |
-| `GET /api/accounts/customers/{customerId}` | `GetCustomer` | Authenticated owner or permitted persisted privileged reader | 200 | 401, 403, 404, 500 |
-| `PUT /api/accounts/customers/{customerId}/mobile-number` | `UpdateCustomerMobileNumber` | Customer; own customer ID only with persisted-role validation | 204 | 400, 401, 403, 404, 500 |
-| `GET /api/accounts/customers/{customerId}/wallet` | `GetWalletBalance` | Authenticated owner or permitted persisted privileged reader | 200 | 401, 403, 404, 500 |
-| `GET /api/accounts/customers/{customerId}/wallet/transactions` | `GetWalletTransactionHistory` | Authenticated owner or permitted persisted privileged reader | 200 | 401, 403, 404, 500 |
-| `PUT /api/accounts/customers/{customerId}/verification` | `UpgradeCustomerVerification` | Admin, Support, or SupportEmployee; persisted actor validation | 200 | 400, 401, 403, 404, 409, 500 |
-| `POST /api/accounts/customers/{customerId}/block` | `BlockCustomerAccount` | Admin, Support, or SupportEmployee; persisted actor validation | 200 | 400, 401, 403, 404, 409, 500 |
-| `POST /api/accounts/customers/{customerId}/unblock` | `UnblockCustomerAccount` | Admin, Support, or SupportEmployee; persisted actor validation | 200 | 400, 401, 403, 404, 409, 500 |
-| `POST /api/accounts/customers/{customerId}/refund-requests` | `RequestRefund` | Customer; service checks ownership and completed payment | 202 | 400, 401, 403, 404, 409, 500 |
-| `POST /api/accounts/admin/refund-requests/{refundRequestId}/approval` | `ApproveRefund` | Admin, Support, or SupportEmployee; persisted actor validation | 200 | 400, 401, 403, 404, 409, 500 |
-| `POST /api/accounts/customers/{customerId}/simulated-card-top-ups` | `SimulatedCardTopUp` | Customer; own wallet | 200 | 400, 401, 403, 404, 409, 500 |
-| `POST /api/accounts/customers/{customerId}/agent-cash-top-ups` | `AgentCashTopUp` | Agent; service validates persisted Agent profile and customer/wallet | 200 | 400, 401, 403, 404, 409, 500 |
-| `POST /api/fees/quotes` | `CalculateFeeQuote` | Any authenticated actor with valid identity; read-only quote | 200 | 400, 401, 403, 404, 409, 500 |
-| `PUT /api/admin/fees/rules/{feeRuleId}` | `UpdateFeeRule` | Admin; service validates claim/context and persisted user role | 200 | 400, 401, 403, 404, 409, 500 |
-| `GET /api/accounts/admin/payment-limits` | `GetPaymentLimitRules` | Admin; persisted role validation | 200 | 401, 403, 500 |
-| `PUT /api/accounts/admin/payment-limits/{verificationLevel}` | `UpdatePaymentLimitRule` | Admin; persisted role validation | 200 | 400, 401, 403, 404, 500 |
-| `GET /api/admin/fees/promotions` | `GetPromotions` | Admin; optional `billerId` query filter | 200 | 401, 403, 404, 500 |
-| `GET /api/admin/fees/promotions/{promotionId}` | `GetPromotion` | Admin; persisted role validation | 200 | 401, 403, 404, 500 |
-| `POST /api/admin/fees/promotions` | `CreatePromotion` | Admin; existing biller and non-overlap validation | 201 | 400, 401, 403, 404, 409, 500 |
-| `PUT /api/admin/fees/promotions/{promotionId}` | `UpdatePromotion` | Admin; persisted role and non-overlap validation | 200 | 400, 401, 403, 404, 409, 500 |
-
-The simulated-card route is mapped only when the environment is Development or Testing. It accepts no card data and performs no real charge. The dedicated HTTP tests verify that it is absent from the Production test host's generated OpenAPI.
+The simulated-card route is mapped only when the environment is Development or Testing. It accepts no card data and performs no real charge.
 
 Fee quotes require authentication but do not claim customer ownership of a biller service: the current quote request contains a service ID and amount, and the mapping does not perform payment authorization. Payment Processing must enforce its own payment/customer/service relationship.
 
 ## Request and response contracts
 
-HTTP request/response types are separate from EF entities. They use camelCase JSON names and GUID/date/date-time formats. Required request fields and response DTO schemas are specified in [`person1-openapi.proposed.yaml`](./person1-openapi.proposed.yaml). `DateOnly` promotion boundaries are inclusive; optional block expiry is a `DateTimeOffset`.
+HTTP request/response types are separate from EF entities. They use camelCase JSON names and GUID/date/date-time formats. The current schema is emitted by the Development endpoint `GET /openapi/v1.json`; the old YAML is a historical proposal. `DateOnly` promotion boundaries are inclusive; optional block expiry is a `DateTimeOffset`.
 
-Registration requires `name`, `password`, `currency`, `registrationOperationId`, and `mobileNumber` (E.164 format `^\+[1-9][0-9]{7,14}$`, max length 32, used as the SMS destination for payment-failure notifications); only EGP is currently supported. The password is never returned. `PUT /api/accounts/customers/{customerId}/mobile-number` accepts a validated E.164 `mobileNumber` from the authenticated customer owner, returns `204 No Content`, and records a `CustomerMobileNumberUpdated` audit entry. **Known read-contract gap:** `GET /api/accounts/customers/{customerId}` (`CustomerInformationApiResponse`) returns `customerId`, `name`, `verificationLevel`, `isBlocked`, and `registeredAt`, and does **not** currently expose `mobileNumber`; this contract has been preserved without silent breaking changes. Financial request values use decimal amounts, with service-level validation for positive values, cents precision, limits and persisted configuration. Error bodies from mapped operations are Problem Details; unexpected service exceptions return generic 500 details and are not included in responses or application log messages.
+Registration requires `name`, `password`, `currency`, `registrationOperationId`, and a unique E.164 `mobileNumber`; optional email addresses are normalized and unique. Passwords are never returned. `GET /api/accounts/customers/{customerId}` returns mobile/email only to the customer owner or authorized staff. Financial request values use decimal amounts, with service-level validation for positive values, cents precision, limits and persisted configuration. Error bodies use Problem Details; unexpected service exceptions return generic 500 details.
 
 The HTTP fee-rule update accepts `Fixed`, `Percentage`, or `Tiered`. `Promotional` is not a valid persisted fee-rule type; promotions are represented by `Promotion` date periods. The mapping was corrected to reject the incompatible enum value before service execution.
 
-The JSON proposal records required roles as descriptive `x-required-role` extensions. It does not declare an OpenAPI `securityScheme` because the production authentication scheme is not configured. ASP.NET's generated OpenAPI currently reports operations, request/response schemas and declared status codes but does not express a production scheme.
+The production generated OpenAPI declares an HTTP Bearer JWT security scheme and applies it to protected endpoints; anonymous token issuance and the signed TopUpNet callback are not marked as bearer-protected.
 
 ## Financial and authorization boundaries
 

@@ -39,6 +39,15 @@ public sealed record FeeRuleProvisioningRequest(
     decimal MinimumFee,
     string Tiers);
 
+public sealed record CreateFeeRuleRequest(
+    Guid ServiceId,
+    Guid ActorUserId,
+    FeeRuleType Type,
+    decimal Value,
+    decimal MinimumFee,
+    string Tiers,
+    string Reason);
+
 public sealed record FeeRuleDto(
     Guid FeeRuleId,
     Guid ServiceId,

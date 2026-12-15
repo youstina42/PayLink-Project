@@ -1,4 +1,5 @@
 using PayLink.Api.Modules.Authentication.Application;
+using System.Security.Claims;
 
 namespace PayLink.Api.Modules.Authentication.Presentation;
 
@@ -16,12 +17,20 @@ public static class AuthenticationEndpoints
                     CancellationToken cancellationToken) =>
                 {
                     if (request is null ||
+                        string.IsNullOrWhiteSpace(request.Password) ||
                         request.UserId == Guid.Empty ||
-                        string.IsNullOrWhiteSpace(request.Password))
+                        (request.UserId.HasValue &&
+                         (!string.IsNullOrWhiteSpace(request.EmailAddress) ||
+                          !string.IsNullOrWhiteSpace(request.MobileNumber))) ||
+                        (!string.IsNullOrWhiteSpace(request.EmailAddress) &&
+                         !string.IsNullOrWhiteSpace(request.MobileNumber)) ||
+                        (request.UserId is null &&
+                         string.IsNullOrWhiteSpace(request.EmailAddress) &&
+                         string.IsNullOrWhiteSpace(request.MobileNumber)))
                     {
                         return Results.BadRequest(new
                         {
-                            error = "A user ID and password are required."
+                            error = "One login identifier and a password are required."
                         });
                     }
 
@@ -38,7 +47,10 @@ public static class AuthenticationEndpoints
                         cancellationToken);
 
                     return token is null
-                        ? Results.Unauthorized()
+                        ? Results.Problem(
+                            statusCode: StatusCodes.Status401Unauthorized,
+                            title: "Unauthorized",
+                            detail: "The login credentials are invalid.")
                         : Results.Ok(token);
                 })
             .AllowAnonymous()
@@ -49,6 +61,30 @@ public static class AuthenticationEndpoints
             .Produces(StatusCodes.Status400BadRequest)
             .Produces(StatusCodes.Status401Unauthorized)
             .ProducesProblem(StatusCodes.Status503ServiceUnavailable);
+
+        endpoints.MapGet(
+                "/api/auth/me",
+                async (
+                    JwtTokenService service,
+                    ClaimsPrincipal principal,
+                    CancellationToken cancellationToken) =>
+                {
+                    var currentUser = await service.GetCurrentUserAsync(principal, cancellationToken);
+                    return currentUser is null
+                        ? Results.Problem(
+                            statusCode: StatusCodes.Status401Unauthorized,
+                            title: "Unauthorized",
+                            detail: "The authenticated user could not be verified.")
+                        : Results.Ok(currentUser);
+                })
+            .RequireAuthorization()
+            .WithTags("Authentication")
+            .WithName("GetCurrentUser")
+            .WithSummary("Get the authenticated user's profile.")
+            .WithDescription("Verifies the JWT identity against persisted user data and returns only safe profile fields.")
+            .Produces<CurrentUserResponse>(StatusCodes.Status200OK)
+            .ProducesProblem(StatusCodes.Status401Unauthorized)
+            .ProducesProblem(StatusCodes.Status403Forbidden);
 
         return endpoints;
     }

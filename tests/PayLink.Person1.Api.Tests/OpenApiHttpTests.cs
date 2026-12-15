@@ -38,7 +38,16 @@ public sealed class OpenApiHttpTests
             ("/api/admin/fees/promotions", "get", "GetPromotions"),
             ("/api/admin/fees/promotions", "post", "CreatePromotion"),
             ("/api/admin/fees/promotions/{promotionId}", "get", "GetPromotion"),
-            ("/api/admin/fees/promotions/{promotionId}", "put", "UpdatePromotion")
+            ("/api/admin/fees/promotions/{promotionId}", "put", "UpdatePromotion"),
+            ("/api/admin/fees/rules", "get", "GetFeeRules"),
+            ("/api/admin/fees/rules", "post", "CreateFeeRule"),
+            ("/api/admin/fees/rules/{feeRuleId}", "get", "GetFeeRule"),
+            ("/api/admin/customers", "get", "GetAdministrativeCustomers"),
+            ("/api/admin/audit-logs", "get", "GetAdministrativeAuditLogs"),
+            ("/api/accounts/customers/{customerId}/refund-requests", "get", "GetCustomerRefundRequests"),
+            ("/api/accounts/admin/refund-requests", "get", "GetStaffRefundRequests"),
+            ("/api/accounts/refund-requests/{refundRequestId}", "get", "GetRefundRequest"),
+            ("/api/accounts/admin/refund-requests/{refundRequestId}/rejection", "post", "RejectRefund")
         };
         var operationIds = new HashSet<string>(StringComparer.Ordinal);
         foreach (var (path, method, operationId) in operations)
@@ -51,7 +60,7 @@ public sealed class OpenApiHttpTests
         var generatedOperationCount = paths.EnumerateObject()
             .SelectMany(path => path.Value.EnumerateObject())
             .Count(property => property.Name is "get" or "post" or "put" or "delete" or "patch");
-        Assert.Equal(21, generatedOperationCount);
+        Assert.Equal(30, generatedOperationCount);
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
 
         var registration = paths.GetProperty("/api/accounts/customers").GetProperty("post");

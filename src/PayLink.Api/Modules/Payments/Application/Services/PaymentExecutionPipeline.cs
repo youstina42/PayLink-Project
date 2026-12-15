@@ -1506,6 +1506,35 @@ public sealed class PaymentExecutionPipeline : IPaymentExecutionPipeline, IPayme
     {
         try
         {
+            if (payment.InquiryId is { } inquiryId)
+            {
+                var inquiry = await _dbContext.BillInquiries
+                    .AsNoTracking()
+                    .SingleOrDefaultAsync(item => item.Id == inquiryId, cancellationToken)
+                    ?? throw new InvalidOperationException("The persisted bill inquiry does not exist.");
+
+                if (inquiry.CustomerId != payment.CustomerId ||
+                    inquiry.ServiceId != payment.ServiceId ||
+                    inquiry.AmountDue != payment.Amount ||
+                    inquiry.ExpiresAtUtc <= Now ||
+                    inquiry.Fee < 0m ||
+                    inquiry.Total != inquiry.AmountDue + inquiry.Fee)
+                {
+                    throw new InvalidOperationException("The persisted bill inquiry is invalid or expired.");
+                }
+
+                return new FeeOutcome(
+                    new FeeCalculationResult(
+                        inquiry.ServiceId,
+                        inquiry.AmountDue,
+                        inquiry.Fee,
+                        "EGP",
+                        Guid.Empty,
+                        null),
+                    null,
+                    null);
+            }
+
             var fee = await _feesService.CalculateFeeAsync(
                 new FeeCalculationRequest(payment.ServiceId, payment.Amount),
                 cancellationToken);

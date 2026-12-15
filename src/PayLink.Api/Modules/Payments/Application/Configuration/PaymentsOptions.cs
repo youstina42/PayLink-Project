@@ -29,6 +29,12 @@ public sealed class PaymentsOptions
     /// </summary>
     public Guid SystemActorUserId { get; set; } = DefaultSystemActorUserId;
 
+    /// <summary>
+    /// Explicit opt-in for the in-process simulated biller adapter in Development or Testing only.
+    /// Ignored in Production; the real <c>PaymentBillerAdapter</c> is registered by default.
+    /// </summary>
+    public bool UseSimulatedBillerAdapter { get; set; }
+
     public TimeSpan BillerTimeout =>
         TimeSpan.FromSeconds(BillerTimeoutSeconds > 0 ? BillerTimeoutSeconds : 10);
 }

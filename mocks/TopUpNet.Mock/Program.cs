@@ -43,7 +43,7 @@ app.MapPost("/api/v1/topups", async (HttpContext context, IHttpClientFactory cli
     var callbackStatus = app.Configuration["CALLBACK_STATUS"] ?? "success";
     var callbackEvent = new
     {
-        eventId = app.Configuration["CALLBACK_EVENT_ID"] ?? "topup-event-1",
+        eventId = app.Configuration["CALLBACK_EVENT_ID"] ?? $"topup-event-{clientReference}",
         clientReference,
         providerReference,
         status = callbackStatus,

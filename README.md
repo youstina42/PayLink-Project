@@ -137,15 +137,15 @@ PayLink-Project/
 
 The API is grouped by module. Important route families include:
 
-- `POST /api/auth/token` — issue a JWT access token.
+- `POST /api/auth/token` — issue a JWT access token for active non-`System` accounts.
 - `/api/accounts/*` — customer, account, and wallet operations.
-- `/api/billers/*` and `/api/biller-callbacks/*` — biller catalog and provider callbacks.
+- `/api/billers/*`, `/api/admin/billers`, and `/api/biller-callbacks/*` — active customer biller catalog, Admin-protected catalog management with audit logging, and provider callbacks.
 - `/api/fees/*` and `/api/admin/fees/*` — fee quotes, rules, and promotions.
 - `/api/notifications/*` — authenticated notification creation and status/list retrieval. Customers can access only their own notifications; support/admin roles can access customer records.
 - `/api/reconciliation/*` — settlement import and report/difference review; requires an Admin, Support, or SupportEmployee token.
 - `GET /health` — API and database health.
 
-In Development, OpenAPI is available at `GET /openapi/v1.json`. See the module documentation for notification and reconciliation request formats.
+In Development, OpenAPI is available at `GET /openapi/v1.json`, and `Cors:AllowedOrigins` allows `http://localhost:5173` and `https://localhost:5173`. Production uses the real `PaymentBillerAdapter` by default (`Payments:UseSimulatedBillerAdapter` is Development/Testing opt-in only). See the module documentation for notification and reconciliation request formats.
 
 ## Docker Compose
 

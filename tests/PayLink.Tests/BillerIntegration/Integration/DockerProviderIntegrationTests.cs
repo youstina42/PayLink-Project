@@ -14,10 +14,15 @@ public sealed class DockerProviderIntegrationTests
     public async Task ElectroCo_mock_handles_real_http_inquiry_and_payment()
     {
         using var client = CreateClient("PAYLINK_ELECTROCO_URL", "http://localhost:5101");
+        var signingSecret = Environment.GetEnvironmentVariable("PAYLINK_ELECTROCO_SIGNING_SECRET")
+            ?? Environment.GetEnvironmentVariable("ELECTROCO_SIGNING_SECRET");
+        Assert.False(
+            string.IsNullOrWhiteSpace(signingSecret),
+            "Set PAYLINK_ELECTROCO_SIGNING_SECRET (or ELECTROCO_SIGNING_SECRET) to run ElectroCo Docker provider integration tests.");
+
         var adapter = new ElectroCoAdapter(client, new ElectroCoOptions
         {
-            SigningSecret = Environment.GetEnvironmentVariable("PAYLINK_ELECTROCO_SIGNING_SECRET")
-                ?? "local-electroco-v2-development-secret"
+            SigningSecret = signingSecret
         });
         var serviceId = Guid.Parse("11111111-1111-1111-1111-111111111111");
 
@@ -51,9 +56,8 @@ public sealed class DockerProviderIntegrationTests
         using var rejectedPayment = await client.SendAsync(invalidPayment);
         Assert.Equal(HttpStatusCode.Unauthorized, rejectedPayment.StatusCode);
 
-        const string mockSecret = "local-electroco-v2-development-secret";
         var signatureForOriginalBody = Convert.ToHexStringLower(HMACSHA256.HashData(
-            Encoding.UTF8.GetBytes(mockSecret), Encoding.UTF8.GetBytes("{}")));
+            Encoding.UTF8.GetBytes(signingSecret), Encoding.UTF8.GetBytes("{}")));
         using var modifiedBody = new HttpRequestMessage(HttpMethod.Post, "/api/v2/inquiries")
         {
             Content = new StringContent("{ }", Encoding.UTF8, "application/json")

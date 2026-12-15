@@ -16,6 +16,7 @@ public sealed class BillerNameUniquenessSqlServerIntegrationTests
     public async Task Concurrent_create_requests_translate_a_real_trigger_error_after_both_prechecks_pass()
     {
         await using var database = await IsolatedSqlServerDatabase.CreateAsync();
+        var adminId = await SeedAdminUserAsync(database.Context);
         var connectionString = database.Context.Database.GetConnectionString()!;
         var saveChangesBarrier = new SaveChangesBarrierInterceptor(participantCount: 2);
         var options = new DbContextOptionsBuilder<PayLinkDbContext>()
@@ -25,12 +26,16 @@ public sealed class BillerNameUniquenessSqlServerIntegrationTests
 
         await using var firstContext = new PayLinkDbContext(options);
         await using var secondContext = new PayLinkDbContext(options);
+        var adminActor = new TestAccountsAndWalletActorContext();
+        adminActor.Authenticate(adminId, "Admin");
         var firstService = new BillerCatalogService(
             new BillerCatalogRepository(firstContext),
-            new CustomerInputValidator());
+            new CustomerInputValidator(),
+            adminActor);
         var secondService = new BillerCatalogService(
             new BillerCatalogRepository(secondContext),
-            new CustomerInputValidator());
+            new CustomerInputValidator(),
+            adminActor);
 
         async Task<BillerCatalogException?> TryCreateAsync(
             BillerCatalogService service,
@@ -64,18 +69,78 @@ public sealed class BillerNameUniquenessSqlServerIntegrationTests
     }
 
     [SqlServerIntegrationFact]
+    public async Task Concurrent_create_requests_translate_duplicate_biller_code_to_conflict()
+    {
+        await using var database = await IsolatedSqlServerDatabase.CreateAsync();
+        var adminId = await SeedAdminUserAsync(database.Context);
+        var connectionString = database.Context.Database.GetConnectionString()!;
+        var saveChangesBarrier = new SaveChangesBarrierInterceptor(participantCount: 2);
+        var options = new DbContextOptionsBuilder<PayLinkDbContext>()
+            .UseSqlServer(connectionString)
+            .AddInterceptors(saveChangesBarrier)
+            .Options;
+
+        await using var firstContext = new PayLinkDbContext(options);
+        await using var secondContext = new PayLinkDbContext(options);
+        var adminActor = new TestAccountsAndWalletActorContext();
+        adminActor.Authenticate(adminId, "Admin");
+        var firstService = new BillerCatalogService(
+            new BillerCatalogRepository(firstContext),
+            new CustomerInputValidator(),
+            adminActor);
+        var secondService = new BillerCatalogService(
+            new BillerCatalogRepository(secondContext),
+            new CustomerInputValidator(),
+            adminActor);
+
+        async Task<BillerCatalogException?> TryCreateAsync(
+            BillerCatalogService service,
+            string code,
+            string name)
+        {
+            try
+            {
+                await service.CreateBillerAsync(NewCreateRequest(code, name));
+                return null;
+            }
+            catch (BillerCatalogException exception)
+            {
+                return exception;
+            }
+        }
+
+        var outcomes = await Task.WhenAll(
+            TryCreateAsync(firstService, "DUPLICATE-CODE", "First Biller"),
+            TryCreateAsync(secondService, " duplicate-code ", "Second Biller"));
+
+        Assert.Single(outcomes, exception => exception is null);
+        var conflict = Assert.Single(outcomes, exception => exception is not null);
+        Assert.Equal(BillerCatalogErrorKind.Conflict, conflict!.Kind);
+        Assert.Equal("Biller code already exists.", conflict.Message);
+
+        await using var verificationContext = database.CreateContext();
+        var persisted = Assert.Single(await verificationContext.Billers.AsNoTracking().ToListAsync());
+        Assert.Equal("DUPLICATE-CODE", persisted.Code);
+        Assert.Single(await verificationContext.AuditLogEntries.AsNoTracking().ToListAsync());
+    }
+
+    [SqlServerIntegrationFact]
     public async Task Create_biller_rolls_back_when_initial_service_persistence_fails_relationally()
     {
         await using var database = await IsolatedSqlServerDatabase.CreateAsync();
+        var adminId = await SeedAdminUserAsync(database.Context);
 
         await database.Context.Database.ExecuteSqlRawAsync("""
             ALTER TABLE dbo.BILLER_SERVICES
             ADD CONSTRAINT CK_Test_RejectInitialBillerService CHECK (1 = 0);
             """);
 
+        var adminActor = new TestAccountsAndWalletActorContext();
+        adminActor.Authenticate(adminId, "Admin");
         var service = new BillerCatalogService(
             new BillerCatalogRepository(database.Context),
-            new CustomerInputValidator());
+            new CustomerInputValidator(),
+            adminActor);
 
         var updateException = await Assert.ThrowsAsync<DbUpdateException>(() =>
             service.CreateBillerAsync(NewCreateRequest("ATOMIC-FAILURE", "Atomic failure biller")));
@@ -86,6 +151,7 @@ public sealed class BillerNameUniquenessSqlServerIntegrationTests
         await using var verificationContext = database.CreateContext();
         Assert.Empty(await verificationContext.Billers.AsNoTracking().ToListAsync());
         Assert.Empty(await verificationContext.BillerServices.AsNoTracking().ToListAsync());
+        Assert.Empty(await verificationContext.AuditLogEntries.AsNoTracking().ToListAsync());
     }
 
     [SqlServerIntegrationFact]
@@ -208,6 +274,21 @@ public sealed class BillerNameUniquenessSqlServerIntegrationTests
         Assert.Single(outcomes, exception => exception is null);
         Assert.Single(outcomes, exception => FindSqlException(exception)?.Number == 51000);
         Assert.Equal(1, await database.Context.Billers.CountAsync());
+    }
+
+    private static async Task<Guid> SeedAdminUserAsync(PayLinkDbContext dbContext)
+    {
+        var adminId = Guid.NewGuid();
+        dbContext.Users.Add(new User
+        {
+            Id = adminId,
+            Name = "SQL Biller Catalog Admin",
+            Role = "Admin",
+            PasswordHash = "sql-test-only",
+            CreatedAt = DateTime.UtcNow
+        });
+        await dbContext.SaveChangesAsync();
+        return adminId;
     }
 
     private static Biller NewBiller(string name) => new()

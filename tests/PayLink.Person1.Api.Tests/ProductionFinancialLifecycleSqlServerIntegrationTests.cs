@@ -968,12 +968,32 @@ public sealed class ProductionFinancialLifecycleSqlServerIntegrationTests
         Assert.Single(holdAudits, item => item.Action == "FundsHeld" && item.ActorType == "SYSTEM");
         Assert.Single(holdAudits, item => item.Action == "FundsReleased" && item.ActorType == "SYSTEM");
 
-        // Failure SMS notification queued atomically within PR #29's FailAndRefundAsync transaction.
-        var notification = await verify.Notifications.AsNoTracking()
-            .SingleAsync(item => item.PaymentId == payment.Id, cancellation.Token);
-        Assert.Equal("SMS", notification.Channel);
-        Assert.Equal("+201077778888", notification.Recipient);
-        Assert.Equal("PENDING", notification.Status);
+        // Exercise the real PaymentNotificationObserver (Observer pattern) before verifying notifications.
+        await using (var observerScope = provider.CreateAsyncScope())
+        {
+            var observer = observerScope.ServiceProvider.GetRequiredService<PaymentNotificationObserver>();
+            await observer.ProcessPendingEventsAsync(cancellation.Token);
+            // Second pass verifies observer idempotency (no duplicate notifications for the same history event).
+            await observer.ProcessPendingEventsAsync(cancellation.Token);
+        }
+
+        var notifications = await verify.Notifications.AsNoTracking()
+            .Where(item => item.PaymentId == payment.Id)
+            .ToListAsync(cancellation.Token);
+        Assert.Equal(2, notifications.Count);
+
+        var smsNotification = Assert.Single(notifications, item => item.Channel == "SMS");
+        Assert.Equal("+201077778888", smsNotification.Recipient);
+        Assert.Equal("PaymentFailedWithReason", smsNotification.TemplateKey);
+        Assert.Equal(failedHistory.Id, smsNotification.PaymentHistoryEventId);
+        Assert.Equal("PENDING", smsNotification.Status);
+        Assert.Contains("Biller refused the direct payment amount.", smsNotification.Message, StringComparison.Ordinal);
+
+        var pushNotification = Assert.Single(notifications, item => item.Channel == "PUSH");
+        Assert.Equal(customer.UserId.ToString("D"), pushNotification.Recipient);
+        Assert.Equal("PaymentFailedWithReason", pushNotification.TemplateKey);
+        Assert.Equal(failedHistory.Id, pushNotification.PaymentHistoryEventId);
+        Assert.Equal("PENDING", pushNotification.Status);
     }
 
     // -------------------------------------------------------------------------
@@ -1116,8 +1136,10 @@ public sealed class ProductionFinancialLifecycleSqlServerIntegrationTests
         services.AddScoped<IFraudCheck, VelocityFraudCheck>();
         services.AddScoped<IFraudCheckChain, FraudCheckChain>();
 
-        // Notifications (Person 4) - real service without external senders
+        // Notifications (Person 4) - real service & observer without external RabbitMQ broker
+        services.AddSingleton<INotificationQueue, NoOpNotificationQueue>();
         services.AddScoped<INotificationService, NotificationService>();
+        services.AddScoped<PaymentNotificationObserver>();
 
         // Payment Processing Pipeline & Callback Handoff (Person 2/3)
         services.AddLogging();
@@ -1430,6 +1452,15 @@ public sealed class ProductionFinancialLifecycleSqlServerIntegrationTests
                 $"PROV-{request.Reference}",
                 "Deterministic biller confirmed the payment."));
         }
+    }
+
+    private sealed class NoOpNotificationQueue : INotificationQueue
+    {
+        public Task PublishAsync(Guid notificationId, CancellationToken cancellationToken = default) =>
+            Task.CompletedTask;
+
+        public Task ConsumeAsync(Func<Guid, Task> handler, CancellationToken cancellationToken = default) =>
+            Task.CompletedTask;
     }
 
     private sealed class AsyncStartGate(int participants, TimeSpan timeout)

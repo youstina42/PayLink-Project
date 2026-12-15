@@ -27,30 +27,40 @@ public sealed class BillerAdapterFactoryTests
     }
 
     [Fact]
+    public void Get_adapter_resolves_adapter_keys_case_insensitively_and_ignores_surrounding_whitespace()
+    {
+        var adapter = new FakeBillerAdapter("electroco");
+        var factory = new BillerAdapterFactory([adapter]);
+
+        Assert.Same(adapter, factory.GetAdapter("ELECTROCO"));
+        Assert.Same(adapter, factory.GetAdapter(" ElectroCo "));
+        Assert.True(factory.TryGetAdapter("ELECTROCO", out var resolved));
+        Assert.Same(adapter, resolved);
+    }
+
+    [Fact]
     public void Get_adapter_throws_for_an_unknown_key()
     {
         var factory = new BillerAdapterFactory([new FakeBillerAdapter("electroco")]);
 
         var exception = Assert.Throws<KeyNotFoundException>(() => factory.GetAdapter("unknown"));
-        var caseMismatch = Assert.Throws<KeyNotFoundException>(() => factory.GetAdapter("ELECTROCO"));
 
         Assert.Contains("unknown", exception.Message);
-        Assert.Contains("ELECTROCO", caseMismatch.Message);
     }
 
     [Fact]
-    public void Constructor_rejects_duplicate_adapter_keys()
+    public void Constructor_rejects_duplicate_adapter_keys_including_case_insensitive_duplicates()
     {
         var adapters = new[]
         {
             new FakeBillerAdapter("electroco"),
-            new FakeBillerAdapter("electroco")
+            new FakeBillerAdapter("ELECTROCO")
         };
 
         var exception = Assert.Throws<InvalidOperationException>(() =>
             new BillerAdapterFactory(adapters));
 
-        Assert.Contains("electroco", exception.Message);
+        Assert.Contains("ELECTROCO", exception.Message);
     }
 
     private sealed class FakeBillerAdapter(string adapterKey) : IBillerAdapter

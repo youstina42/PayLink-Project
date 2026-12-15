@@ -23,6 +23,7 @@ RABBITMQ_PASSWORD=<unique strong RabbitMQ password>
 ASPNETCORE_ENVIRONMENT=Production
 TOPUPNET_CALLBACK_SECRET=<unique callback signing secret>
 JWT_SIGNING_KEY=<private random key of at least 32 bytes>
+ELECTROCO_SIGNING_SECRET=<private random signing secret of at least 32 bytes>
 ```
 
 Set the file to owner-readable only (for example, `chmod 600 /opt/paylink/.env`). Do not put these runtime application secrets in GitHub Actions; deployment uses SSH and reads them from the VM. The workflow keeps the SQL Server and RabbitMQ named volumes across releases and does not remove volumes when rolling back.

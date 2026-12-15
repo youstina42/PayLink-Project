@@ -52,11 +52,17 @@ public interface IBillerCatalogRepository
         Guid? excludedFieldId = null,
         CancellationToken cancellationToken = default);
 
+    Task<User?> GetUserAsync(
+        Guid userId,
+        CancellationToken cancellationToken = default);
+
     void Add(Biller biller);
 
     void Add(BillerService service);
 
     void Add(RequiredField field);
+
+    void Add(AuditLogEntry auditLogEntry);
 
     void Remove(RequiredField field);
 

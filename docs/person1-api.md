@@ -2,11 +2,11 @@
 
 ## Status
 
-The AccountsAndWallet and FeesAndCommissions Presentation files contain **20 implemented endpoint mappings** (14 AccountsAndWallet, 6 FeesAndCommissions). They have been exercised through an isolated Kestrel Testing host. Production [`Program.cs`](../src/PayLink.Api/Program.cs) still does not map either endpoint extension, does not configure authentication/authorization middleware or CORS, does not configure Problem Details middleware, and does not bind commission or provisioner options. Consequently, these are implemented mappings—not currently registered production routes.
+The AccountsAndWallet and FeesAndCommissions Presentation files contain **20 implemented endpoint mappings** (14 AccountsAndWallet, 6 FeesAndCommissions). **Both `MapAccountsAndWalletEndpoints()` and `MapFeesAndCommissionsEndpoints()` are now registered in production [`Program.cs`](../src/PayLink.Api/Program.cs)** along with JWT bearer authentication/authorization, `FeesAndCommissionsOptions` startup validation, `InitialFeeRuleProvisioningOptions` + `InitialFeeRuleProvisioner` DI registration, global `ProblemDetails` exception handling, and origin-allowlisted CORS (`Cors:AllowedOrigins`, including `localhost:5173` in Development). `InitialFeeRuleProvisioner` is intentionally not invoked automatically until real active catalog service IDs are provisioned in a later batch.
 
-The isolated host configures a test-only header authentication handler, Kestrel on a dynamic loopback port, EF InMemory test data, Problem Details, and built-in OpenAPI. Its generated document verifies route metadata and responses but is not a production OpenAPI document. It intentionally has no production security scheme.
+Protected mappings require valid JWT bearer claims. Their services also validate actor identity and, for privileged financial/administrative operations, the persisted user role/profile. `System` service accounts cannot obtain login tokens via `POST /api/auth/token`.
 
-Protected mappings require authenticated claims. Their services also validate actor identity and, for privileged financial/administrative operations, the persisted user role/profile. An actual production authentication provider and token/claim contract remain a team decision; none is invented here.
+The isolated Kestrel Testing host in `tests/PayLink.Person1.Api.Tests` continues to verify route metadata and schemas against [`person1-openapi.proposed.yaml`](./person1-openapi.proposed.yaml), while `tests/PayLink.Tests/ProductionHostIntegrationTests.cs` verifies the actual `Program.cs` host wiring, JWT RBAC, CORS, `ProblemDetails`, options binding, and real `PaymentBillerAdapter` selection.
 
 ## Implemented mappings
 
@@ -169,8 +169,7 @@ The independent YAML, reference and example-schema checks are recorded, but a fu
 
 ## Remaining team dependencies
 
-- Production `Program.cs` authentication, authorization, CORS, error/Problem Details middleware, endpoint mapping (all 20 Person 1 routes), commission options binding (`FeesAndCommissionsOptions`), and provisioner registration (`InitialFeeRuleProvisioningOptions` / `InitialFeeRuleProvisioner`) remain unintegrated.
-- Biller Catalog must provide real persisted active service IDs (Electricity, Water, Mobile Top-Up, Internet) and an authorized provisioning workflow before `InitialFeeRuleProvisioner` can run.
-- Person 3 production pipeline integration is now active for fees, holds, capture/release, retries, and TopUpNet callbacks (verified by `ProductionPaymentPipelineSqlServerIntegrationTests` and `ProductionFinancialLifecycleSqlServerIntegrationTests`). Two teammate-owned defects remain tracked outside Person 1 scope: `PaymentExecutionPipeline.RepairCompletedOutcomeAsync` disposes `actorScope` before retrying agent commission, and `TopUpNetCallbackHandoff` executes agent commission inside the capture transaction without isolating commission failures.
-- Shared CI runs `PayLink.Person1.Api.Tests` non-SQL tests via `PayLink.sln`, but its SQL Server integration job step does not yet invoke `PayLink.Person1.Api.Tests.csproj`.
-- Authentication identity contract, registration abuse controls, whether `CustomerInformationApiResponse` should expose `mobileNumber`, and any customer identity uniqueness schema changes require team agreement.
+- Biller Catalog must provide real persisted active service IDs (Electricity, Water, Mobile Top-Up, Internet) and an authorized provisioning workflow before `InitialFeeRuleProvisioner` can run (planned for a later batch; no IDs are fabricated).
+- Payment HTTP endpoints (payment creation, bill inquiry, payment status, search, retry, daily totals) and frontend auth helpers (email/mobile login, `/api/auth/me`, customer `mobileNumber` read-contract review) remain planned for Batches 2–4.
+- Two teammate-owned payment-pipeline defects remain tracked for Batch 2: `PaymentExecutionPipeline.RepairCompletedOutcomeAsync` disposes `actorScope` before retrying agent commission, and `TopUpNetCallbackHandoff` executes agent commission inside the capture transaction without isolating commission failures.
+- Shared CI now executes both `PayLink.Tests` and `PayLink.Person1.Api.Tests` SQL Server integration tests in `.github/workflows/ci.yml`.

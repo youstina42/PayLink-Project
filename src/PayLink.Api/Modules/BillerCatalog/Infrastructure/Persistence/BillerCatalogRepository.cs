@@ -49,15 +49,30 @@ public sealed class BillerCatalogRepository : IBillerCatalogRepository
                       (!excludedBillerId.HasValue || biller.Id != excludedBillerId.Value),
             cancellationToken);
 
-    public Task<bool> BillerNameExistsAsync(
+    public async Task<bool> BillerNameExistsAsync(
         string normalizedName,
         Guid? excludedBillerId = null,
-        CancellationToken cancellationToken = default) =>
-        _dbContext.Billers.AnyAsync(
+        CancellationToken cancellationToken = default)
+    {
+        if (!_dbContext.Database.IsRelational())
+        {
+            var existing = await _dbContext.Billers
+                .AsNoTracking()
+                .ToListAsync(cancellationToken);
+            return existing.Any(biller =>
+                string.Equals(
+                    biller.Name.Trim(' '),
+                    normalizedName,
+                    StringComparison.OrdinalIgnoreCase) &&
+                (!excludedBillerId.HasValue || biller.Id != excludedBillerId.Value));
+        }
+
+        return await _dbContext.Billers.AnyAsync(
             biller => EF.Functions.Collate(biller.Name.Trim(), BillerNameCollation) ==
                       EF.Functions.Collate(normalizedName, BillerNameCollation) &&
                       (!excludedBillerId.HasValue || biller.Id != excludedBillerId.Value),
             cancellationToken);
+    }
 
     public async Task<IReadOnlyList<BillerService>> GetBillerServicesAsync(
         Guid billerId,
@@ -107,11 +122,20 @@ public sealed class BillerCatalogRepository : IBillerCatalogRepository
             cancellationToken);
     }
 
+    public Task<User?> GetUserAsync(
+        Guid userId,
+        CancellationToken cancellationToken = default) =>
+        _dbContext.Users
+            .AsNoTracking()
+            .SingleOrDefaultAsync(user => user.Id == userId, cancellationToken);
+
     public void Add(Biller biller) => _dbContext.Billers.Add(biller);
 
     public void Add(BillerService service) => _dbContext.BillerServices.Add(service);
 
     public void Add(RequiredField field) => _dbContext.RequiredFields.Add(field);
+
+    public void Add(AuditLogEntry auditLogEntry) => _dbContext.AuditLogEntries.Add(auditLogEntry);
 
     public void Remove(RequiredField field) => _dbContext.RequiredFields.Remove(field);
 
@@ -125,6 +149,26 @@ public sealed class BillerCatalogRepository : IBillerCatalogRepository
         {
             throw new BillerNameConflictException(exception);
         }
+        catch (DbUpdateException exception) when (IsBillerCodeUniqueViolation(exception))
+        {
+            throw new BillerCodeConflictException(exception);
+        }
+    }
+
+    private static bool IsBillerCodeUniqueViolation(DbUpdateException exception)
+    {
+        for (Exception? current = exception; current is not null; current = current.InnerException)
+        {
+            if (current is SqlException sqlException &&
+                sqlException.Errors.Cast<SqlError>().Any(error =>
+                    error.Number is 2601 or 2627 &&
+                    error.Message.Contains("IX_BILLERS_Code", StringComparison.OrdinalIgnoreCase)))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static bool IsBillerNameUniqueViolation(DbUpdateException exception)

@@ -2,7 +2,7 @@
 
 ## Adapter boundary and outcomes
 
-`IBillerAdapter` hides provider communication behind `InquireAsync` and `SubmitPaymentAsync`. `BillerAdapterFactory` selects adapters by exact, case-sensitive catalog key: `electroco`, `aquaco`, or `topupnet`.
+`IBillerAdapter` hides provider communication behind `InquireAsync` and `SubmitPaymentAsync`. `BillerAdapterFactory` selects adapters case-insensitively by trimmed catalog key: `electroco`, `aquaco`, or `topupnet` (and Biller Catalog normalizes stored `AdapterKey` values to trimmed lowercase). In `Program.cs`, the real `PaymentBillerAdapter` is registered by default across environments; `SimulatedBillerAdapter` is enabled only when running in `Development` or `Testing` with `Payments:UseSimulatedBillerAdapter=true`.
 
 - `Succeeded` means the provider confirmed payment success.
 - `Failed` is reserved for an unambiguous, documented rejection.
@@ -71,7 +71,7 @@ The `docker-compose.development.env` file is a local-only configuration file and
 
 - **API on Windows, mocks in Docker Compose:** run the API with the `Development` environment. Its provider URLs use `localhost` and the published mock ports. Set `TOPUPNET_MOCK_CALLBACK_URL=http://host.docker.internal:8080/api/biller-callbacks/topupnet` before starting Compose. TopUpNet's callback URL is `http://host.docker.internal:8080/api/biller-callbacks/topupnet`, which lets the mock container reach the host API. Set `BillerIntegration__TopUpNet__CallbackUrl` to the same value if using another API environment configuration.
 - **API and mocks in Docker Compose for local development:** set `MSSQL_SA_PASSWORD` and `ELECTROCO_SIGNING_SECRET=local-electroco-v2-development-secret` in the shell, then run `docker compose --env-file docker-compose.development.env -f docker-compose.yml up --build`. The ElectroCo value is development-only and must match the documented local mock secret. This explicitly selects Development, supplies the TopUpNet mock secret, and uses `http://paylink-api:8080/api/biller-callbacks/topupnet` for callbacks. `.env.example` also shows the required ElectroCo variable.
-- **Production Compose deployment:** provide `ASPNETCORE_ENVIRONMENT=Production`, a non-empty `TOPUPNET_CALLBACK_SECRET`, and `MSSQL_SA_PASSWORD` through the deployment's protected environment configuration, then run `docker compose -f docker-compose.yml up -d --build`. Do not pass `docker-compose.development.env`; Compose fails if the environment or callback secret is missing, and API startup rejects the known local secret.
+- **Production Compose deployment:** provide `ASPNETCORE_ENVIRONMENT=Production`, a non-empty `ELECTROCO_SIGNING_SECRET` (at least 32 UTF-8 bytes), a non-empty `TOPUPNET_CALLBACK_SECRET`, a non-empty `JWT_SIGNING_KEY` (at least 32 UTF-8 bytes), and `MSSQL_SA_PASSWORD` through the deployment's protected environment configuration, then run `docker compose -f docker-compose.yml up -d --build`. Do not pass `docker-compose.development.env`; Compose fails if required variables are missing, and API startup rejects known local development secrets.
 
 ## Mock services
 
@@ -85,7 +85,7 @@ Set these environment variables before starting Compose to select deterministic 
 - `TOPUPNET_CALLBACK_STATUS`: `success` or `failed`; `TOPUPNET_CALLBACK_REPEAT_COUNT` controls duplicate delivery; `TOPUPNET_CALLBACK_DELAY_MS` controls callback delay.
 - Each mock accepts its matching `*_MOCK_DELAY_MS` variable.
 
-TopUpNet also exposes `POST /mock/callbacks/{clientReference}` to resend the saved event and `GET /mock/callbacks/{clientReference}/status` to inspect asynchronous delivery attempts. The status route reports the HTTP response codes received from the callback URL; an API `503` confirms the callback reached the API but does not mean payment processing succeeded. Its `reject` scenario currently returns a mock-only `MOCK_REJECTED` response; because that rejection schema is not approved for the adapter, the adapter conservatively reports `Unknown`.
+TopUpNet also exposes `POST /mock/callbacks/{clientReference}` to resend the saved event and `GET /mock/callbacks/{clientReference}/status` to inspect asynchronous delivery attempts. Default callback event IDs are scoped per payment (`topup-event-{clientReference}`), so distinct payments receive distinct IDs while duplicate deliveries of the same payment retain the same ID for idempotency testing. The status route reports the HTTP response codes received from the callback URL; an API `503` confirms the callback reached the API but does not mean payment processing succeeded. Its `reject` scenario currently returns a mock-only `MOCK_REJECTED` response; because that rejection schema is not approved for the adapter, the adapter conservatively reports `Unknown`.
 
 ## Remaining contract decisions
 

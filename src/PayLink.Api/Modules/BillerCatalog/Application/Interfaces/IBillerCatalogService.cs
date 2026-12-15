@@ -8,6 +8,10 @@ public interface IBillerCatalogService
         string? status,
         CancellationToken cancellationToken = default);
 
+    Task<IReadOnlyList<BillerDto>> GetAdminBillersAsync(
+        string? status = null,
+        CancellationToken cancellationToken = default);
+
     Task<BillerDto> GetBillerAsync(
         Guid id,
         CancellationToken cancellationToken = default);

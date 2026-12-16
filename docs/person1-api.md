@@ -47,11 +47,19 @@ The commission option is `FeesAndCommissions:AgentCommissionRatePercent`, defaul
 
 Payment limits are persisted in existing `LimitRule` rows, not process configuration. Admin mappings update the Basic and Verified rows in place, with monetary precision/consistency validation and audit history. Default limits remain 5 EGP minimum, 10,000 EGP maximum, 5,000 EGP Basic daily, and 30,000 EGP Verified daily. Subsequent AccountsAndWallet validation reads persisted values.
 
-`InitialFeeRuleProvisioner` validates all configured service IDs and rules before the first write, preserves existing administrator-modified rules, and can be safely rerun after partial provisioning. It is not registered or invoked in production. It requires a real active catalog and an existing trusted Admin/System actor; it must not be run in an unauthenticated startup scope or with a fabricated privileged user.
+`InitialFeeRuleProvisioner` validates all configured service IDs and rules before the first write, preserves existing administrator-modified rules, and can be safely rerun after partial provisioning. It is registered but intentionally not invoked automatically at startup. It requires a real active catalog and an existing trusted Admin/System actor; it must not be run in an unauthenticated startup scope or with a fabricated privileged user.
 
-## Proposed production integration (not applied)
+## Historical production-integration proposal (superseded)
 
-The following changes are the integration contract only. They are **not** applied to shared `Program.cs`, the solution, CI, or authentication configuration.
+> The following proposal predates the current composition-root integration and
+> is preserved as project history only. It is not a to-do list: `Program.cs`
+> currently configures JWT authentication/authorization, safe error handling,
+> CORS, module services, and the production route groups. The simulated-card
+> mapping remains Development/Testing-only. Do not apply these historical
+> registration snippets a second time.
+
+<details>
+<summary>Superseded proposal text</summary>
 
 1. **Authentication/authorization:** choose and configure the team's trusted provider, claim mapping, issuer/audience/validation and role policy. Then register:
 
@@ -105,7 +113,9 @@ The following changes are the integration contract only. They are **not** applie
 
    Configure a documented security scheme only after the actual provider is chosen. Do not treat the isolated test-host document as production output.
 
-7. **Solution and CI:** `tests/PayLink.Person1.Api.Tests/PayLink.Person1.Api.Tests.csproj` is now included in `PayLink.sln`, so `dotnet test PayLink.sln` executes its non-SQL tests in CI. However, the CI `SQL Server integration tests` step currently filters only `tests/PayLink.Tests/PayLink.Tests.csproj`, so Person 1 SQL Server integration tests (including Hard Case 4 and the production financial lifecycle suite) still require explicit execution with `PAYLINK_TEST_SQLSERVER` configured until shared CI adds the dedicated project to its SQL Server step.
+7. **Solution and CI (historical proposal, superseded):** `tests/PayLink.Person1.Api.Tests/PayLink.Person1.Api.Tests.csproj` is included in `PayLink.sln`. The earlier proposal's statement that CI omitted this project's SQL Server tests is no longer current: `.github/workflows/ci.yml` now runs its SQL Server integration filter and verifies a nonempty, zero-skip TRX result. This workflow edit has not yet been executed by GitHub Actions, so it remains source-inspected rather than CI-run evidence.
+
+</details>
 
 ## Verification commands and evidence
 
@@ -115,7 +125,7 @@ dotnet test PayLink.sln --collect:"XPlat Code Coverage"
 dotnet test tests/PayLink.Person1.Api.Tests/PayLink.Person1.Api.Tests.csproj
 ```
 
-The dedicated project targets .NET 9 and uses xUnit, Kestrel, the actual module mappings/services, an isolated EF InMemory store, and test-only authentication. Its SQL Server integration cases use actual migrations and uniquely named databases. InMemory coverage does not demonstrate SQL Server transaction/concurrency behavior. The final local result table and current domain line coverage are recorded after the final verification run in this document and the module documentation.
+The dedicated project targets .NET 9 and uses xUnit, Kestrel, the actual module mappings/services, an isolated EF InMemory store, and test-only authentication. Its SQL Server integration cases use actual migrations and uniquely named databases. InMemory coverage does not demonstrate SQL Server transaction/concurrency behavior. The historical local results below are retained with their dates and limitations; the current audit's verification is reported in the compliance matrix and final report.
 
 OpenAPI verification compares the 20 expected path/method/operation-ID combinations and selected schema, required-field, status and environment properties to `/openapi/v1.json` from the isolated Testing host. The project owner additionally reports independent YAML parsing, reference resolution and example-schema checks for the proposal. No full formal OpenAPI validation was performed; the generated JSON tests do not substitute for that validation.
 
@@ -155,4 +165,4 @@ The independent YAML, reference and example-schema checks are recorded, but a fu
 - Biller Catalog must provide real persisted active service IDs (Electricity, Water, Mobile Top-Up, Internet) and an authorized provisioning workflow before `InitialFeeRuleProvisioner` can run (planned for a later batch; no IDs are fabricated).
 - The payment HTTP endpoints (payment creation, bill inquiry, payment status, search, and daily totals), email/mobile login, `/api/auth/me`, and customer `mobileNumber` API responses are implemented in the current production host. The principal remaining gap is a SQL-backed production-host HTTP payment integration suite; the existing production-host tests use EF InMemory, while SQL Server tests exercise the underlying services/pipeline. See [`paylink-hard-case-infrastructure-results.md`](reports/paylink-hard-case-infrastructure-results.md).
 - Two teammate-owned payment-pipeline defects remain tracked for Batch 2: `PaymentExecutionPipeline.RepairCompletedOutcomeAsync` disposes `actorScope` before retrying agent commission, and `TopUpNetCallbackHandoff` executes agent commission inside the capture transaction without isolating commission failures.
-- Shared CI now executes both `PayLink.Tests` and `PayLink.Person1.Api.Tests` SQL Server integration tests in `.github/workflows/ci.yml`.
+- The CI workflow now runs SQL Server integration tests in both `PayLink.Tests` and `PayLink.Person1.Api.Tests`, as well as the provider and live RabbitMQ suites, and rejects absent/skipped required results. This current workflow edit has not yet been executed by GitHub Actions.

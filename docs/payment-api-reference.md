@@ -158,21 +158,74 @@ reachable, otherwise 503 with an empty body.
 | `GET /api/payments/by-reference/{reference}` | PayLink reference | Same as payment details | 200 | 401, 403, 404 |
 | `GET /api/payments` | Optional `page`, `pageSize`, `state`, `fromUtc`, `toUtc`, `customerId` | Customer/Agent history is scoped; staff may query all history | 200 | 400, 401, 403 |
 
-Inquiry validation uses the persisted active service and actual configured
-adapter. Required fields are normalized and validated before the adapter call.
-Provider timeouts use `Payments:BillerTimeout`; unsupported adapters return
-501, provider failures are sanitized, and inquiry records expire after ten
-minutes. Inquiries do not hold, debit, or otherwise move wallet funds. A payment
-linked to an inquiry must use its saved amount and fee/total snapshots, inputs,
-and provider reference. It delegates all wallet movement and biller execution
-to `PaymentProcessingService` and the existing execution pipeline.
+The inquiry JSON shape is:
+
+```json
+{
+  "customerId": "customer-guid",
+  "serviceId": "service-guid",
+  "inputs": { "Account Number": "123456789" }
+}
+```
+
+`customerId` must identify the authenticated customer or, for an Agent, the
+existing customer being served. The response is `BillInquiryResult`:
+`inquiryId`, `customerId`, `serviceId`, `amountDue`, `fee`, `total`, `currency`,
+`providerReference`, `createdAtUtc`, and `expiresAtUtc`. Monetary values are
+decimal EGP values. Inquiry validation uses the persisted active service and
+actual configured adapter. Required fields are normalized and validated before
+the adapter call. The provider timeout is configured in
+`Payments:BillerTimeoutSeconds` (default 10 seconds); unsupported adapters
+return 501, provider failures are sanitized, and inquiry records expire after
+ten minutes. Inquiries do not hold, debit, or otherwise move wallet funds.
+
+Payment creation JSON shape (`customerId` is required for an Agent and
+optional for the owning Customer):
+
+```json
+{
+  "customerId": "customer-guid",
+  "serviceId": "service-guid",
+  "amount": 125.00,
+  "idempotencyKey": "unique-client-generated-key",
+  "inquiryId": "inquiry-guid",
+  "inputs": { "Account Number": "123456789" }
+}
+```
+
+When `inquiryId` is supplied, the persisted inquiry determines the amount, fee,
+total, normalized inputs, and provider reference; clients must not treat
+`amount` or a client-computed fee as authoritative. Without an inquiry, `amount`
+and `inputs` are used by the existing payment pipeline and its server-side fee
+calculation. The create response is `PaymentResult`: `paymentId`, `reference`,
+`state`, `amount`, `fee`, and `total`.
+
+The initial payment response is 201; an identical idempotent replay is 200 with
+`Idempotent-Replay: true`. A new request receives `Idempotent-Replay: false`.
+Conflicting details under the same idempotency key return 409. Inquiry-linked
+payments must use the persisted amount and fee/total snapshots, inputs, and
+provider reference. Payment processing delegates wallet movement and biller
+execution to `PaymentProcessingService` and the existing execution pipeline.
 
 Payment details include ordered state history with sanitized provider response
-text and associated payment ledger rows. Customer payment history cannot expose
-another customer's records. An identical idempotent retry returns the original
-payment with `Idempotent-Replay: true`; conflicting details with the same key
-return 409. No HTTP endpoint exposes arbitrary credit, hold, capture, or release
-operations. There is no manual retry endpoint.
+text and associated payment ledger rows. The detail and history-item shape is
+`PaymentApiResponse`: `paymentId`, `reference`, `customerId`, nullable
+`agentId`, `serviceId`, nullable `inquiryId`, `amount`, `fee`, `total`, `state`,
+nullable `providerReference`, UTC `createdAtUtc` and `updatedAtUtc`, ordered
+`history`, and ordered `ledger`. History entries contain `fromState`,
+`toState`, `atUtc`, sanitized `billerResponse`, and sanitized `errorCode`.
+Ledger entries contain `type`, decimal `amount`, `currency`, `reason`, and
+`atUtc`. Customer payment history cannot expose another customer's records. An
+identical idempotent retry returns the original payment with
+`Idempotent-Replay: true`; conflicting details with the same key return 409. No
+HTTP endpoint exposes arbitrary credit, hold, capture, or release operations.
+There is no manual retry endpoint.
+
+Payment history defaults to page 1 and 50 results; `pageSize` is limited to
+1–200. Dates are compared inclusively against payment creation time after
+conversion to UTC; `fromUtc` must not be later than `toUtc`. Customers only see
+their own payments, Agents only payments they processed, and Support/Admin see
+the complete ordered history unless filtered by `customerId`.
 
 ## Daily totals reporting and accounting decisions
 

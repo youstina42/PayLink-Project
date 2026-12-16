@@ -6,9 +6,14 @@ The AccountsAndWallet module provides customer registration and account manageme
 
 The current requirements specify EGP for wallet examples and limits and do not define additional supported currencies. The module therefore accepts EGP and rejects other currency codes. Card top-ups are simulated; no card processor is integrated.
 
-## Person 1 final implementation status
+## Production implementation status
 
-The module contains 13 minimal-API mappings in its Presentation folder. Production [`Program.cs`](../src/PayLink.Api/Program.cs) does not call `MapAccountsAndWalletEndpoints`, so these are implemented module mappings, not routes currently available from the production application. Production authentication and authorization middleware are also not configured.
+The AccountsAndWallet minimal-API mappings are registered by production
+[`Program.cs`](../src/PayLink.Api/Program.cs), together with JWT
+authentication/authorization middleware, safe ProblemDetails handling, and
+the other module route groups. The simulated-card route is mapped only in
+Development and Testing; it accepts no card details and does not contact a
+processor.
 
 Administrators can retrieve both persisted verification-level limit rules and update one level independently. Updates validate nonnegative EGP values to two decimal places, `MinPayment <= MaxPayment`, and `DailyLimit >= MinPayment`; the service checks the trusted actor against the persisted Admin role and writes an audit entry in the same transaction. The existing defaults remain 5 EGP minimum, 10,000 EGP maximum, 5,000 EGP Basic daily, and 30,000 EGP Verified daily. Subsequent `ValidatePaymentAsync` calls read the changed database values.
 
@@ -164,7 +169,11 @@ The earlier Task 4 independent execution reported by the project owner used real
 
 Overall instrumented application branch coverage was **55.53%**. Both assigned module domains exceed the 70% line-coverage target. These module-specific measurements do **not** establish project-wide domain coverage compliance.
 
-The shared GitHub Actions workflow does not currently configure `PAYLINK_TEST_SQLSERVER`; integration-test execution in shared CI is not guaranteed. CI does not currently collect coverage or enforce the domain threshold.
+The checked-in CI workflow now supplies an isolated SQL Server connection to
+both test projects and verifies that the required SQL TRX results contain
+executed tests with no skips or failures. CI merges both domain coverage
+reports and enforces the 70% line threshold. This workflow edit has not yet
+been run by GitHub Actions.
 
 Historical results retained for context: the earlier AccountsAndWallet run recorded 41 total, 38 passed, 0 failed and 3 skipped. Its Cobertura snapshot reported 24.63% overall instrumented `PayLink.Api` line coverage (1,215/4,933), 79.10% AccountsAndWallet module line coverage (848/1,072), and 71.43% Domain line coverage (10/14). A later pre-Task-4 full solution run recorded 89 total, 84 passed, 0 failed and 5 skipped (three AccountsAndWallet and two Fees and Commissions SQL Server tests). These historical results are superseded by the final Task 4 results above.
 
@@ -174,7 +183,8 @@ Historical results retained for context: the earlier AccountsAndWallet run recor
 - Customer email and mobile identifiers are normalized and backed by unique filtered database indexes. The identifier migration stops with explicit SQL errors if existing rows contain duplicates; resolve those records before applying it.
 - Refunds are full-payment only; partial refunds are unsupported.
 - US-46 automated velocity checks and temporary blocking require the separate Fraud Checks integration.
-- Shared CI does not configure the SQL Server test connection, so SQL tests may be skipped there. The project owner subsequently reported running both suites with SQL Server configured and all seven new Person 1 SQL integration tests passing.
+- Earlier assistant-run skips and project-owner-reported SQL-enabled passes
+  below remain historical evidence, not current CI results.
 - Daily limits use the calendar-day interval derived from `AtUtc` (defaulting to UTC now); the requirements do not specify a different timezone.
 
 ## Assistant-run verification without SQL Server (11-12-2026)

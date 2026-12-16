@@ -52,7 +52,7 @@ src/PayLink.Api/Modules/FeesAndCommissions/
 - **Persistence port — [`IFeesAndCommissionsRepository`](../src/PayLink.Api/Modules/FeesAndCommissions/Application/Interfaces/IFeesAndCommissionsRepository.cs):** exposes entity queries and adds. The shared AccountsAndWallet transaction boundary commits the scoped `PayLinkDbContext` changes atomically.
 - **EF implementation — [`EfFeesAndCommissionsRepository`](../src/PayLink.Api/Modules/FeesAndCommissions/Infrastructure/Persistence/EfFeesAndCommissionsRepository.cs):** uses the existing [`PayLinkDbContext`](../src/PayLink.Api/Data/PayLinkDbContext.cs). Financial operations use the existing AccountsAndWallet transaction and wallet-locking boundary.
 - **DTOs and service contract — [`FeesAndCommissionsDtos.cs`](../src/PayLink.Api/Modules/FeesAndCommissions/Application/DTOs/FeesAndCommissionsDtos.cs) and [`IFeesAndCommissionsService`](../src/PayLink.Api/Modules/FeesAndCommissions/Application/Interfaces/IFeesAndCommissionsService.cs):** define typed inputs and outputs for callers in other modules.
-- **Dependency injection:** `Program.cs` registers the service, repository, four strategy implementations, and `TimeProvider.System`. It does not yet bind the fee options, register/invoke the initial provisioner, or call `MapFeesAndCommissionsEndpoints`.
+- **Dependency injection:** `Program.cs` registers the service, repository, four strategy implementations, and `TimeProvider.System`; it binds and validates the commission options and registers the initial provisioner. `MapFeesAndCommissionsEndpoints` is part of the production route graph. The provisioner is intentionally not invoked automatically at startup because valid active catalog service IDs and a trusted persisted actor are required.
 
 The implemented patterns are Strategy, repository abstraction, constructor dependency injection, and database-backed idempotency. A new strategy is selected through the strategy map; adding a rule type also requires its enum value, strategy implementation, DI registration, configuration tests, and persisted rule provisioning. No new production DbContext or external dependency was introduced.
 
@@ -79,7 +79,7 @@ These are the required values for biller/service provisioning, not values seeded
 
 `InitialFeeRuleProvisioner` builds the four initial rules from `InitialFeeRuleProvisioningOptions`. Defaults match the table above: electricity/water fixed 2.50 EGP; mobile 1.5% with 1 EGP minimum; internet 2 EGP through 200 EGP and 4 EGP above. The options section is `FeesAndCommissions:InitialFeeRules`. Its `ElectricityServiceId`, `WaterServiceId`, `MobileTopUpServiceId`, and `InternetServiceId` values must be actual, active `BillerService` IDs supplied by Biller Catalog; this module does not invent or seed catalog identities. Rule values can be overridden in configuration. All four IDs and rule configurations are validated before the first write. Each service operation commits independently; after a partial failure, rerun with the same IDs to retain completed rules and retry missing ones.
 
-The initial provisioner is not registered or invoked by production `Program.cs`. It uses the service's persisted Admin/System actor checks; do not invoke it in an unauthenticated startup scope or create a synthetic privileged user.
+The initial provisioner is registered but not invoked by production `Program.cs`. It uses the service's persisted Admin/System actor checks; do not invoke it in an unauthenticated startup scope or create a synthetic privileged user.
 
 `CalculateFeeAsync` is the payment-time calculation contract. Promotion eligibility uses the server-side `TimeProvider`, the service's associated biller, and inclusive `StartDate`/`EndDate` calendar-day bounds in UTC. An applicable promotion produces zero fee; multiple simultaneous promotions for the same biller are rejected as ambiguous. `CalculateFeeQuoteAsync` returns a distinct quote result with its server-generated quote timestamp; external callers cannot supply the evaluation date.
 
@@ -93,7 +93,7 @@ The persisted `Promotion` entity is used for zero-fee periods; no additional sch
 
 `FeesAndCommissionsOptions.AgentCommissionRatePercent` is a decimal percentage from 0 to 100. Its default is **40%**, preserving prior behavior. The value is validated when the service is constructed; calculations use decimal arithmetic and the existing AwayFromZero cent rounding. The value is applied only to new commission records. Existing `AgentCommission` records and ledger credits remain the idempotency source when operations are retried after a configuration change.
 
-The configuration key is `FeesAndCommissions:AgentCommissionRatePercent`. For example, an environment-specific .NET configuration entry may set `FeesAndCommissions__AgentCommissionRatePercent=40`. Production `Program.cs` does not currently bind this option, so a custom value will not affect the running application until the binding described in [`person1-api.md`](./person1-api.md) is integrated. Payment limits are not configuration keys: they are persisted `LimitRule` rows updated through the Accounts and Wallet administrator mappings.
+The configuration key is `FeesAndCommissions:AgentCommissionRatePercent`. For example, an environment-specific .NET configuration entry may set `FeesAndCommissions__AgentCommissionRatePercent=40`. Production `Program.cs` binds and validates this option at startup. Payment limits are not configuration keys: they are persisted `LimitRule` rows updated through the Accounts and Wallet administrator mappings.
 
 The initial-rule options use these keys; replace each placeholder only with the corresponding ID already persisted by Biller Catalog:
 
@@ -117,7 +117,7 @@ The `AGENT_COMMISSIONS` row is keyed by `PaymentId`, providing a database-enforc
 
 The shared AccountsAndWallet ledger type and balance aggregation recognize `COMMISSION` as a positive available-balance movement; commission entries also appear in wallet transaction history.
 
-The service uses the shared AccountsAndWallet repository transaction, SQL Server serializable transaction, and wallet row lock (`UPDLOCK, ROWLOCK`). Database uniqueness and transaction retry handling protect against simultaneous processing across independent DbContexts/application instances. Prior SQL Server evidence is historical and does not cover the newly added Person 1 SQL integration tests; shared GitHub CI also does not currently configure `PAYLINK_TEST_SQLSERVER`.
+The service uses the shared AccountsAndWallet repository transaction, SQL Server serializable transaction, and wallet row lock (`UPDLOCK, ROWLOCK`). Database uniqueness and transaction retry handling protect against simultaneous processing across independent DbContexts/application instances. Prior SQL Server evidence is historical and does not cover the newly added Person 1 SQL integration tests. The checked-in CI workflow now configures the isolated SQL Server test connection for both test projects and fails if required integration TRX results are missing, skipped, or failing; that workflow change has not yet been executed by GitHub Actions.
 
 ## Requirements mapping
 
@@ -175,7 +175,7 @@ These earlier scope measurements are not presented as final Task 4 coverage beca
 - The commission operation is an internal service boundary for Payment Processing after it has persisted a completed payment and agent association; Payment Processing remains responsible for payment state transitions.
 - Payment Processing should use `CalculateFeeQuoteAsync` for a non-authoritative quote, call `CalculateFeeAsync` for the payment-time fee, persist the fee and total with the payment, and call `ProcessAgentCommissionAsync` only after a persisted agent payment is completed. The current `Payment` entity has no `FeeRuleId` or `PromotionId` fields; preserving those provenance identifiers requires an agreed existing storage location or a separate schema change, which this module does not introduce.
 - Only EGP is supported by the current requirements and implementation.
-- SQL Server integration tests, including the migration regression cases, require `PAYLINK_TEST_SQLSERVER`. They were skipped in the assistant-run environment, but the project owner subsequently reported that both suites ran with SQL Server configured and all seven new Person 1 SQL cases passed. Shared GitHub CI does not configure this connection, so SQL tests may still be skipped there.
+- SQL Server integration tests, including migration regression cases, require `PAYLINK_TEST_SQLSERVER`. Earlier assistant-run tests skipped these cases; the project owner subsequently reported successful SQL-enabled runs. Current CI configuration supplies an isolated SQL Server and explicitly rejects skipped required suites, but its execution is pending.
 
 ## Assistant-run verification without SQL Server (11-12-2026)
 

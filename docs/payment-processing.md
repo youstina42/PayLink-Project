@@ -2,8 +2,9 @@
 
 This document describes the payment implementation currently in the repository.
 The project brief is a requirement, not evidence that a feature is implemented.
-The payment application service is not currently exposed as an HTTP endpoint;
-see [Payment-related API reference](./payment-api-reference.md).
+The payment application service is exposed through the Payments HTTP endpoints;
+see [Payment-related API reference](./payment-api-reference.md) and the
+[production endpoint inventory](./api-endpoint-inventory.md).
 
 ## Payment state machine
 
@@ -28,9 +29,11 @@ The complete transition graph is in
 
 `Completed`, `Rejected`, and `Refunded` are terminal. `Failed` is an intermediate
 state in the wallet-outcome workflow, not a terminal state. `Unknown` is not
-terminal and must not be refunded merely because a response was missed. The
-implementation has no reconciliation or settlement-file module, so resolution
-from a settlement file is not available today.
+terminal and must not be refunded merely because a response was missed.
+Settlement-file reconciliation can resolve `Unknown` payments only when a
+settlement row matches the payment amount and an independent, non-resubmitting
+biller status query confirms `PAID` or `FAILED`. Otherwise, funds remain held
+and the row is recorded as an unresolved or conflicting difference for review.
 
 The brief lists fraud rejection and insufficient funds as `Initiated` rejection
 reasons. The implementation also rejects before a hold when the catalog entry,
@@ -63,9 +66,10 @@ daily-limit check.
 
 ## End-to-end processing
 
-The current internal entry point is `IPaymentProcessingService.CreatePaymentAsync`
-with `CreatePaymentRequest`; these are application DTOs, not an HTTP request
-contract.
+The Payments application entry point is `IPaymentProcessingService.CreatePaymentAsync`
+with `CreatePaymentRequest`; `POST /api/payments` exposes this flow through the
+HTTP request contract described in the
+[payment API reference](./payment-api-reference.md).
 
 1. **Validate and identify the request.** The service validates the request,
    normalizes the idempotency key (trimmed, invariant lowercase, length checked),
@@ -137,22 +141,29 @@ payments on an idempotency replay. It can repair incomplete wallet outcomes for
 ## Notifications triggered by payment processing
 
 `PaymentNotificationObserver` observes persisted `PaymentHistoryEvents` (ordered
-by `At, SequenceNumber`) for `Completed` and `Failed` transitions and creates
-deduplicated SMS, email (when configured), and push notification records before
-waking `NotificationWorker` via RabbitMQ. Post-migration history rows receive a
+by `At, SequenceNumber`) for `Completed`, `Failed`, and initial `Unknown`
+transitions and persists deduplicated SMS, email (when configured), and push
+notification records. It then attempts asynchronous RabbitMQ publication for
+`NotificationWorker`'s queue consumer; database polling recovers failed
+publishes, but delivery is not guaranteed. Post-migration history rows receive a
 monotonic `SequenceNumber` from SQL Server sequence `PaymentHistorySequence`,
 while pre-migration historical rows retain `SequenceNumber = NULL` (avoiding
 fabricated GUID-clustered identity ordering) and can be ordered via
 `PaymentHistoryOrdering.Order(...)` using persisted `FromState -> ToState`
-links when timestamps match. Notification delivery is asynchronous and retries
-failed sends three times before marking the message `UNDELIVERED`.
+links when timestamps match. Failed sends are retried three times and may
+ultimately be marked `UNDELIVERED`.
 
 ## Known implementation gaps and boundaries
 
-- There are no HTTP routes yet for payment creation, bill inquiry, payment
-  status, payment history, or manual payment retry (planned for Batch 3/4).
-- Automated settlement resolution of `Unknown` payments from reconciliation files
-  belongs to Batch 3; manual reconciliation reports and difference review exist.
+- HTTP routes exist for payment creation, bill inquiry, payment status, payment
+  history, refunds, and reconciliation import/review. There is no HTTP manual
+  payment-retry endpoint; retries are handled by the background worker.
+- Reconciliation resolves `Unknown` payments only when an amount-matching
+  settlement row is confirmed by an independent, non-resubmitting biller status
+  query returning `PAID` or `FAILED`; otherwise funds remain held and the
+  difference remains available for review. Production SFTP/HTTPS settlement
+  connectors are not implemented; the configured automated source is
+  filesystem-based.
 - Completed-payment refund requests and privileged approval are a separate
   Accounts and Wallet flow (with filtered unique DB protection against duplicate
   active `PENDING`/`APPROVED` requests per payment). `Refunded` in this payment

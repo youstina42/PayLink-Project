@@ -73,7 +73,7 @@ else new key
                 else callback failure
                     Handoff->>Handoff: SentToBiller/Unknown → Failed → Refunded
                     Handoff->>Wallet: release hold
-                    Note over Handoff: Callback failure does not currently queue the payment-failure SMS.
+                    Note over Handoff: Callback failure persists a Failed history event. PaymentNotificationObserver persists failure notification records and attempts asynchronous RabbitMQ publication. Database polling provides recovery, but delivery is not guaranteed and notifications may become UNDELIVERED.
                 end
             else timeout, exception, cancellation or ambiguous result
                 Adapter-->>Pipeline: no definitive result
@@ -85,7 +85,7 @@ else new key
                     Adapter-->>Retry: success, refusal, or still unknown
                     Note over Retry: Further unresolved attempts are scheduled after 5, then 15 minutes.
                 end
-                Note over Retry: After the third unresolved retry, mark awaiting reconciliation. Reconciliation is not implemented.
+                Note over Retry: After the third unresolved retry, mark awaiting reconciliation. The Reconciliation module resolves Unknown payments only when an amount-matching settlement row is confirmed by an independent, non-resubmitting biller status query returning PAID or FAILED. Otherwise, funds remain held and a difference is recorded for review.
             end
             Processing-->>Caller: stored PaymentResult (IsReplay=false)
         end
@@ -93,8 +93,10 @@ else new key
 end
 ```
 
-`CreatePaymentAsync` is an application-service call only; this sequence does not
-represent a publicly available REST endpoint. The caller must not interpret an
-`Unknown` result as failure or release the held funds. See
-[payment-processing.md](../../payment-processing.md) for the full state and
-implementation notes.
+`CreatePaymentAsync` is the application-service flow invoked by
+`POST /api/payments`; this sequence shows the internal service path rather than
+the HTTP authorization and request-mapping layer. The caller must not interpret
+an `Unknown` result as failure or release the held funds. See
+[payment-processing.md](../../payment-processing.md) and the
+[payment API reference](../../payment-api-reference.md) for the full state,
+HTTP contract, and implementation notes.

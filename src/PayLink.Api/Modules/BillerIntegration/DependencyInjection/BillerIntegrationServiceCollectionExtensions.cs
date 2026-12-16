@@ -30,17 +30,17 @@ public static class BillerIntegrationServiceCollectionExtensions
         {
             client.BaseAddress = electroCoBaseAddress;
         });
-        services.AddTransient<IBillerAdapter>(provider =>
+        services.AddTransient<IBillerProviderAdapter>(provider =>
             provider.GetRequiredService<ElectroCoAdapter>());
 
         services.AddHttpClient<AquaCoAdapter>(client =>
             client.BaseAddress = ReadBaseAddress(configuration, "AquaCo"));
-        services.AddTransient<IBillerAdapter>(provider =>
+        services.AddTransient<IBillerProviderAdapter>(provider =>
             provider.GetRequiredService<AquaCoAdapter>());
 
         services.AddHttpClient("TopUpNet", client =>
             client.BaseAddress = ReadBaseAddress(configuration, "TopUpNet"));
-        services.AddTransient<IBillerAdapter>(provider =>
+        services.AddTransient<IBillerProviderAdapter>(provider =>
             new TopUpNetAdapter(
                 provider.GetRequiredService<IHttpClientFactory>().CreateClient("TopUpNet"),
                 ReadCallbackUrl(configuration)));

@@ -11,6 +11,8 @@ using PayLink.Api.Data;
 using PayLink.Api.Modules.AccountsAndWallet.Application.Interfaces;
 using PayLink.Api.Modules.AccountsAndWallet.Application.Services;
 using PayLink.Api.Modules.AccountsAndWallet.Infrastructure.Persistence;
+using PayLink.Api.Modules.BillerCatalog.Application.Interfaces;
+using PayLink.Api.Modules.BillerCatalog.Application.Validators;
 using PayLink.Api.Modules.FeesAndCommissions.Application.Configuration;
 using PayLink.Api.Modules.FeesAndCommissions.Application.Interfaces;
 using PayLink.Api.Modules.FeesAndCommissions.Application.Services;
@@ -384,7 +386,7 @@ public sealed class ProductionPaymentPipelineSqlServerIntegrationTests
     private static ServiceProvider BuildProductionServiceProvider(
         string testDatabaseConnectionString,
         Guid authenticatedCustomerId,
-        IBillerAdapter billerAdapter,
+        IPaymentBillerAdapter billerAdapter,
         DiagnosticRecorder diagnostics)
     {
         var services = new ServiceCollection();
@@ -440,6 +442,7 @@ public sealed class ProductionPaymentPipelineSqlServerIntegrationTests
         services.AddSingleton(billerAdapter);
         services.AddScoped<IBillerAdapterRegistry, BillerAdapterRegistry>();
         services.AddScoped<IPaymentSystemActorProvider, PaymentSystemActorProvider>();
+        services.AddScoped<ICustomerInputValidator, CustomerInputValidator>();
         services.AddScoped<IPaymentExecutionPipeline, PaymentExecutionPipeline>();
         services.AddScoped<IPaymentProcessingService, PaymentProcessingService>();
 
@@ -799,7 +802,7 @@ public sealed class ProductionPaymentPipelineSqlServerIntegrationTests
 
     private sealed class RecordingSuccessBillerAdapter(
         string adapterKey,
-        DiagnosticRecorder diagnostics) : IBillerAdapter
+        DiagnosticRecorder diagnostics) : IPaymentBillerAdapter
     {
         private readonly ConcurrentQueue<BillerDispatchRequest> _requests = new();
         private int _invocationCount;

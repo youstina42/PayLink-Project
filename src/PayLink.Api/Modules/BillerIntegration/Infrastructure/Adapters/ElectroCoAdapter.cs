@@ -9,7 +9,7 @@ using PayLink.Api.Modules.BillerIntegration.Application.Interfaces;
 
 namespace PayLink.Api.Modules.BillerIntegration.Infrastructure.Adapters;
 
-public sealed class ElectroCoAdapter(HttpClient httpClient, ElectroCoOptions options) : IBillerAdapter
+public sealed class ElectroCoAdapter(HttpClient httpClient, ElectroCoOptions options) : IBillerProviderAdapter
 {
     private static readonly TimeSpan PaymentTimeout = TimeSpan.FromSeconds(10);
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);

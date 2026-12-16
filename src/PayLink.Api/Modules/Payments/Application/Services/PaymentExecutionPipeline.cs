@@ -10,7 +10,7 @@ using PayLink.Api.Data;
 using PayLink.Api.Modules.AccountsAndWallet.Application.DTOs;
 using PayLink.Api.Modules.AccountsAndWallet.Application.Interfaces;
 using PayLink.Api.Modules.AccountsAndWallet.Domain;
-using PayLink.Api.Modules.BillerCatalog.Application.Validators;
+using PayLink.Api.Modules.BillerCatalog.Application.Interfaces;
 using PayLink.Api.Modules.FeesAndCommissions.Application.DTOs;
 using PayLink.Api.Modules.FeesAndCommissions.Application.Interfaces;
 using PayLink.Api.Modules.Payments.Application.Configuration;
@@ -54,13 +54,13 @@ namespace PayLink.Api.Modules.Payments.Application.Services;
 public sealed class PaymentExecutionPipeline : IPaymentExecutionPipeline, IPaymentRetryExecutor
 {
     private const string Currency = "EGP";
-    private static readonly CustomerInputValidator InputValidator = new();
     private static readonly TimeSpan DefaultRetryClaimLease = TimeSpan.FromMinutes(2);
     private static readonly TimeSpan DefaultRetryClaimRenewalInterval = TimeSpan.FromSeconds(30);
 
     private readonly PayLinkDbContext _dbContext;
     private readonly IAccountsAndWalletService _walletService;
     private readonly IFeesAndCommissionsService _feesService;
+    private readonly ICustomerInputValidator _inputValidator;
     private readonly IBillerAdapterRegistry _adapterRegistry;
     private readonly IPaymentSystemActorProvider _systemActorProvider;
     private readonly IPaymentActorScopeFactory _actorScopes;
@@ -75,6 +75,7 @@ public sealed class PaymentExecutionPipeline : IPaymentExecutionPipeline, IPayme
         PayLinkDbContext dbContext,
         IAccountsAndWalletService walletService,
         IFeesAndCommissionsService feesService,
+        ICustomerInputValidator inputValidator,
         IBillerAdapterRegistry adapterRegistry,
         IPaymentSystemActorProvider systemActorProvider,
         IPaymentActorScopeFactory actorScopes,
@@ -86,6 +87,7 @@ public sealed class PaymentExecutionPipeline : IPaymentExecutionPipeline, IPayme
             dbContext,
             walletService,
             feesService,
+            inputValidator,
             adapterRegistry,
             systemActorProvider,
             actorScopes,
@@ -102,6 +104,7 @@ public sealed class PaymentExecutionPipeline : IPaymentExecutionPipeline, IPayme
         PayLinkDbContext dbContext,
         IAccountsAndWalletService walletService,
         IFeesAndCommissionsService feesService,
+        ICustomerInputValidator inputValidator,
         IBillerAdapterRegistry adapterRegistry,
         IPaymentSystemActorProvider systemActorProvider,
         IPaymentActorScopeFactory actorScopes,
@@ -115,6 +118,7 @@ public sealed class PaymentExecutionPipeline : IPaymentExecutionPipeline, IPayme
         _dbContext = dbContext ?? throw new ArgumentNullException(nameof(dbContext));
         _walletService = walletService ?? throw new ArgumentNullException(nameof(walletService));
         _feesService = feesService ?? throw new ArgumentNullException(nameof(feesService));
+        _inputValidator = inputValidator ?? throw new ArgumentNullException(nameof(inputValidator));
         _adapterRegistry = adapterRegistry ?? throw new ArgumentNullException(nameof(adapterRegistry));
         _systemActorProvider = systemActorProvider ?? throw new ArgumentNullException(nameof(systemActorProvider));
         _actorScopes = actorScopes ?? throw new ArgumentNullException(nameof(actorScopes));
@@ -617,7 +621,7 @@ public sealed class PaymentExecutionPipeline : IPaymentExecutionPipeline, IPayme
     private async Task DispatchFromFundsHeldAsync(
         Guid paymentId,
         string adapterKey,
-        IBillerAdapter adapter,
+        IPaymentBillerAdapter adapter,
         PaymentSystemActor actor,
         CancellationToken cancellationToken)
     {
@@ -1573,7 +1577,7 @@ public sealed class PaymentExecutionPipeline : IPaymentExecutionPipeline, IPayme
             return null;
         }
 
-        var errors = InputValidator.Validate(
+        var errors = _inputValidator.Validate(
             requiredFields,
             new Dictionary<string, string>(inputs, StringComparer.Ordinal));
         return errors.Count == 0 ? null : string.Join(" ", errors);

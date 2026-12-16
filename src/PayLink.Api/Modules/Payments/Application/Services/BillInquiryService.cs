@@ -2,7 +2,7 @@ using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using PayLink.Api.Data;
-using PayLink.Api.Modules.BillerCatalog.Application.Validators;
+using PayLink.Api.Modules.BillerCatalog.Application.Interfaces;
 using PayLink.Api.Modules.BillerIntegration.Application.DTOs;
 using PayLink.Api.Modules.BillerIntegration.Application.Interfaces;
 using PayLink.Api.Modules.FeesAndCommissions.Application.DTOs;
@@ -14,9 +14,9 @@ namespace PayLink.Api.Modules.Payments.Application.Services;
 
 public sealed class BillInquiryService
 {
-    private static readonly CustomerInputValidator InputValidator = new();
     private readonly PayLinkDbContext _dbContext;
     private readonly IBillerAdapterFactory _adapterFactory;
+    private readonly ICustomerInputValidator _inputValidator;
     private readonly IFeesAndCommissionsService _fees;
     private readonly PaymentsOptions _options;
     private readonly TimeProvider _timeProvider;
@@ -25,6 +25,7 @@ public sealed class BillInquiryService
     public BillInquiryService(
         PayLinkDbContext dbContext,
         IBillerAdapterFactory adapterFactory,
+        ICustomerInputValidator inputValidator,
         IFeesAndCommissionsService fees,
         IOptions<PaymentsOptions> options,
         TimeProvider timeProvider,
@@ -32,6 +33,7 @@ public sealed class BillInquiryService
     {
         _dbContext = dbContext;
         _adapterFactory = adapterFactory;
+        _inputValidator = inputValidator;
         _fees = fees;
         _options = options.Value;
         _timeProvider = timeProvider;
@@ -74,7 +76,7 @@ public sealed class BillInquiryService
             .Where(field => field.ServiceId == request.ServiceId)
             .ToListAsync(cancellationToken);
         var normalizedInputs = NormalizeInputs(request.Inputs, fields);
-        var errors = InputValidator.Validate(
+        var errors = _inputValidator.Validate(
             fields,
             new Dictionary<string, string>(normalizedInputs, StringComparer.Ordinal));
         if (errors.Count != 0)

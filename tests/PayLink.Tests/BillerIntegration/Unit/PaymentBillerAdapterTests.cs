@@ -2,7 +2,6 @@ using PayLink.Api.Modules.BillerIntegration.Application.DTOs;
 using PayLink.Api.Modules.BillerIntegration.Application.Interfaces;
 using PayLink.Api.Modules.BillerIntegration.Infrastructure.Adapters;
 using PayLink.Api.Modules.Payments.Application.DTOs;
-using IntegrationBillerAdapter = PayLink.Api.Modules.BillerIntegration.Application.Interfaces.IBillerAdapter;
 
 namespace PayLink.Tests.BillerIntegration.Unit;
 
@@ -86,9 +85,9 @@ public sealed class PaymentBillerAdapterTests
             "EGP",
             new Dictionary<string, string>());
 
-    private sealed class StubAdapterFactory(IntegrationBillerAdapter adapter) : IBillerAdapterFactory
+    private sealed class StubAdapterFactory(IBillerProviderAdapter adapter) : IBillerAdapterFactory
     {
-        public bool TryGetAdapter(string adapterKey, out IntegrationBillerAdapter? found)
+        public bool TryGetAdapter(string adapterKey, out IBillerProviderAdapter? found)
         {
             found = string.Equals(adapterKey, adapter.AdapterKey, StringComparison.Ordinal)
                 ? adapter
@@ -96,7 +95,7 @@ public sealed class PaymentBillerAdapterTests
             return found is not null;
         }
 
-        public IntegrationBillerAdapter GetAdapter(string adapterKey) =>
+        public IBillerProviderAdapter GetAdapter(string adapterKey) =>
             TryGetAdapter(adapterKey, out var found)
                 ? found!
                 : throw new KeyNotFoundException();
@@ -104,7 +103,7 @@ public sealed class PaymentBillerAdapterTests
 
     private sealed class StubBillerAdapter(
         string adapterKey,
-        BillerPaymentResultDto result) : IntegrationBillerAdapter
+        BillerPaymentResultDto result) : IBillerProviderAdapter
     {
         public string AdapterKey => adapterKey;
 

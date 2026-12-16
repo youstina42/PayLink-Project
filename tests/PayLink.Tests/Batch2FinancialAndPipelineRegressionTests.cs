@@ -18,6 +18,8 @@ using PayLink.Api.Modules.AccountsAndWallet.Application.Interfaces;
 using PayLink.Api.Modules.AccountsAndWallet.Application.Services;
 using PayLink.Api.Modules.AccountsAndWallet.Domain;
 using PayLink.Api.Modules.AccountsAndWallet.Infrastructure.Persistence;
+using PayLink.Api.Modules.BillerCatalog.Application.Interfaces;
+using PayLink.Api.Modules.BillerCatalog.Application.Validators;
 using PayLink.Api.Modules.BillerIntegration.Application.DTOs;
 using PayLink.Api.Modules.BillerIntegration.Application.Interfaces;
 using PayLink.Api.Modules.BillerIntegration.Infrastructure.Adapters;
@@ -38,8 +40,6 @@ using PayLink.Api.Modules.Payments.Domain;
 using PayLink.Api.Modules.Payments.Domain.Fraud;
 using PayLink.Api.Modules.Payments.Infrastructure;
 using PayLink.Api.Modules.Payments.Infrastructure.Security;
-using IntegrationBillerAdapter = PayLink.Api.Modules.BillerIntegration.Application.Interfaces.IBillerAdapter;
-using PaymentAdapterInterface = PayLink.Api.Modules.Payments.Application.Interfaces.IBillerAdapter;
 
 namespace PayLink.Tests;
 
@@ -1304,7 +1304,7 @@ public sealed class Batch2FinancialAndPipelineRegressionTests
         }
 
         public async Task<CreatePaymentOutcome> CreatePaymentAsync(
-            PaymentAdapterInterface adapter,
+            IPaymentBillerAdapter adapter,
             CreatePaymentRequest request,
             ILogger<PaymentExecutionPipeline>? pipelineLogger = null)
         {
@@ -1314,7 +1314,7 @@ public sealed class Batch2FinancialAndPipelineRegressionTests
             return await service.CreatePaymentAsync(request);
         }
 
-        public async Task ExecuteExistingPaymentAsync(PaymentAdapterInterface adapter, Guid paymentId)
+        public async Task ExecuteExistingPaymentAsync(IPaymentBillerAdapter adapter, Guid paymentId)
         {
             await using var sp = BuildProvider(adapter);
             await using var scope = sp.CreateAsyncScope();
@@ -1322,7 +1322,7 @@ public sealed class Batch2FinancialAndPipelineRegressionTests
             await pipeline.ExecuteAsync(paymentId);
         }
 
-        public async Task RunRetryAsync(PaymentAdapterInterface adapter, Guid retryAttemptId)
+        public async Task RunRetryAsync(IPaymentBillerAdapter adapter, Guid retryAttemptId)
         {
             await using var sp = BuildProvider(adapter);
             await using var scope = sp.CreateAsyncScope();
@@ -1349,7 +1349,7 @@ public sealed class Batch2FinancialAndPipelineRegressionTests
         }
 
         private ServiceProvider BuildProvider(
-            PaymentAdapterInterface adapter,
+            IPaymentBillerAdapter adapter,
             ILogger<PaymentExecutionPipeline>? pipelineLogger = null,
             ILogger<TopUpNetCallbackHandoff>? handoffLogger = null)
         {
@@ -1389,6 +1389,7 @@ public sealed class Batch2FinancialAndPipelineRegressionTests
                 services.AddSingleton(handoffLogger);
             }
 
+            services.AddScoped<ICustomerInputValidator, CustomerInputValidator>();
             services.AddScoped<PaymentExecutionPipeline>();
             services.AddScoped<IPaymentExecutionPipeline>(sp => sp.GetRequiredService<PaymentExecutionPipeline>());
             services.AddScoped<IPaymentRetryExecutor>(sp => sp.GetRequiredService<PaymentExecutionPipeline>());
@@ -1407,7 +1408,7 @@ public sealed class Batch2FinancialAndPipelineRegressionTests
     private sealed class TrackingBillerAdapter(
         string adapterKey,
         BillerDispatchResult? sendResult = null,
-        Func<BillerDispatchRequest, BillerDispatchResult>? queryHandler = null) : PaymentAdapterInterface
+        Func<BillerDispatchRequest, BillerDispatchResult>? queryHandler = null) : IPaymentBillerAdapter
     {
         public int SendCount { get; private set; }
         public int QueryCount { get; private set; }

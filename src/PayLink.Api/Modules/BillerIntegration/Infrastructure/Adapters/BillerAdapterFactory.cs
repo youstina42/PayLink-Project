@@ -4,13 +4,13 @@ namespace PayLink.Api.Modules.BillerIntegration.Infrastructure.Adapters;
 
 public sealed class BillerAdapterFactory : IBillerAdapterFactory
 {
-    private readonly IReadOnlyDictionary<string, IBillerAdapter> _adapters;
+    private readonly IReadOnlyDictionary<string, IBillerProviderAdapter> _adapters;
 
-    public BillerAdapterFactory(IEnumerable<IBillerAdapter> adapters)
+    public BillerAdapterFactory(IEnumerable<IBillerProviderAdapter> adapters)
     {
         ArgumentNullException.ThrowIfNull(adapters);
 
-        var adaptersByKey = new Dictionary<string, IBillerAdapter>(StringComparer.OrdinalIgnoreCase);
+        var adaptersByKey = new Dictionary<string, IBillerProviderAdapter>(StringComparer.OrdinalIgnoreCase);
         foreach (var adapter in adapters)
         {
             ArgumentNullException.ThrowIfNull(adapter);
@@ -33,7 +33,7 @@ public sealed class BillerAdapterFactory : IBillerAdapterFactory
         _adapters = adaptersByKey;
     }
 
-    public IBillerAdapter GetAdapter(string adapterKey)
+    public IBillerProviderAdapter GetAdapter(string adapterKey)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(adapterKey);
 
@@ -44,7 +44,7 @@ public sealed class BillerAdapterFactory : IBillerAdapterFactory
                 $"No biller adapter is registered for AdapterKey '{adapterKey}'.");
     }
 
-    public bool TryGetAdapter(string adapterKey, out IBillerAdapter? adapter)
+    public bool TryGetAdapter(string adapterKey, out IBillerProviderAdapter? adapter)
     {
         if (string.IsNullOrWhiteSpace(adapterKey))
         {

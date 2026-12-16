@@ -63,7 +63,7 @@ public sealed class BillerAdapterFactoryTests
         Assert.Contains("ELECTROCO", exception.Message);
     }
 
-    private sealed class FakeBillerAdapter(string adapterKey) : IBillerAdapter
+    private sealed class FakeBillerAdapter(string adapterKey) : IBillerProviderAdapter
     {
         public string AdapterKey { get; } = adapterKey;
 

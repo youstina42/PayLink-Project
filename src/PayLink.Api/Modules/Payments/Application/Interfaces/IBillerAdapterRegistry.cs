@@ -5,5 +5,5 @@ namespace PayLink.Api.Modules.Payments.Application.Interfaces;
 /// </summary>
 public interface IBillerAdapterRegistry
 {
-    IBillerAdapter? Resolve(string adapterKey);
+    IPaymentBillerAdapter? Resolve(string adapterKey);
 }

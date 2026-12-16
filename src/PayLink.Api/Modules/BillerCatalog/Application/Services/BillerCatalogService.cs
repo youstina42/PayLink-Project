@@ -4,7 +4,6 @@ using PayLink.Api.Modules.AccountsAndWallet.Application.Interfaces;
 using PayLink.Api.Modules.BillerCatalog.Application.DTOs;
 using PayLink.Api.Modules.BillerCatalog.Application.Exceptions;
 using PayLink.Api.Modules.BillerCatalog.Application.Interfaces;
-using PayLink.Api.Modules.BillerCatalog.Application.Validators;
 
 namespace PayLink.Api.Modules.BillerCatalog.Application.Services;
 
@@ -13,13 +12,13 @@ public sealed class BillerCatalogService : IBillerCatalogService
     private const string AdminRole = "Admin";
 
     private readonly IBillerCatalogRepository _repository;
-    private readonly CustomerInputValidator _customerInputValidator;
+    private readonly ICustomerInputValidator _customerInputValidator;
     private readonly IAccountsAndWalletActorContext _actorContext;
     private readonly TimeProvider _timeProvider;
 
     public BillerCatalogService(
         IBillerCatalogRepository repository,
-        CustomerInputValidator customerInputValidator,
+        ICustomerInputValidator customerInputValidator,
         IAccountsAndWalletActorContext actorContext,
         TimeProvider? timeProvider = null)
     {

@@ -2,12 +2,10 @@ using PayLink.Api.Modules.BillerIntegration.Application.DTOs;
 using PayLink.Api.Modules.BillerIntegration.Application.Interfaces;
 using PayLink.Api.Modules.Payments.Application.DTOs;
 using PayLink.Api.Modules.Payments.Application.Interfaces;
-using IntegrationBillerAdapter = PayLink.Api.Modules.BillerIntegration.Application.Interfaces.IBillerAdapter;
-
 namespace PayLink.Api.Modules.BillerIntegration.Infrastructure.Adapters;
 
 public sealed class PaymentBillerAdapter(IBillerAdapterFactory adapterFactory)
-    : PayLink.Api.Modules.Payments.Application.Interfaces.IBillerAdapter
+    : IPaymentBillerAdapter
 {
     public bool CanHandle(string adapterKey) =>
         adapterFactory.TryGetAdapter(adapterKey, out _);
@@ -17,7 +15,7 @@ public sealed class PaymentBillerAdapter(IBillerAdapterFactory adapterFactory)
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
-        IntegrationBillerAdapter adapter = adapterFactory.GetAdapter(request.AdapterKey);
+        IBillerProviderAdapter adapter = adapterFactory.GetAdapter(request.AdapterKey);
         var result = await adapter.SubmitPaymentAsync(
             new BillerPaymentRequestDto(
                 request.ServiceId,
@@ -36,7 +34,7 @@ public sealed class PaymentBillerAdapter(IBillerAdapterFactory adapterFactory)
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
-        IntegrationBillerAdapter adapter = adapterFactory.GetAdapter(request.AdapterKey);
+        IBillerProviderAdapter adapter = adapterFactory.GetAdapter(request.AdapterKey);
         var result = await adapter.QueryPaymentStatusAsync(
             new BillerPaymentStatusRequestDto(
                 request.ServiceId,

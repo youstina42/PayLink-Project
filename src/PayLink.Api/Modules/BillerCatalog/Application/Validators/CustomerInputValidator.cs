@@ -3,10 +3,11 @@ using System.Globalization;
 using System.Text.RegularExpressions;
 using PayLink.Api.Data;
 using PayLink.Api.Modules.BillerCatalog.Application.Exceptions;
+using PayLink.Api.Modules.BillerCatalog.Application.Interfaces;
 
 namespace PayLink.Api.Modules.BillerCatalog.Application.Validators;
 
-public class CustomerInputValidator
+public class CustomerInputValidator : ICustomerInputValidator
 {
     private const string InvalidValidationRuleMessage =
         "ValidationRule contains an unsupported or malformed rule.";

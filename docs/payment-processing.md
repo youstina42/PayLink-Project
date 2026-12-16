@@ -122,7 +122,7 @@ HTTP request contract described in the
     seconds), caller cancellation after dispatch, adapter exception, missing
     result, or ambiguous provider response becomes `Unknown`, retaining the hold.
     A persisted retry worker polls every five seconds using `TimeProvider`,
-    executes due retries via `IBillerAdapter.QueryStatusAsync` (status queries
+    executes due retries via `IPaymentBillerAdapter.QueryStatusAsync` (status queries
     rather than payment resubmission), and recovers any missing agent commissions.
     Retry delays and max attempts are configurable via `PaymentsOptions`
     (defaults: 3 attempts at 1, 5, and 15 minutes). In-flight `Unknown` payments

@@ -42,19 +42,11 @@ already represented.
 Inquiry-based payments read their inputs from `BILL_INQUIRIES.field_values`.
 Direct payments (for example mobile top-ups) carry `CreatePaymentRequest.BillerInputs`.
 When both are supplied they must agree; inputs are never silently discarded.
-Input names currently use `RequiredField.Label` as a temporary key until a stable
-`Code` column is approved.
-
-> **Accepted limitation — direct-payment biller inputs are not persisted.**
-> Direct-payment `CreatePaymentRequest.BillerInputs` (for example a phone number)
-> are included in the request fingerprint, but they are **not persisted** and are
-> **not passed** to `IPaymentExecutionPipeline`: the pipeline receives only the
-> payment id, and `PAYMENTS` has no biller-input column. For inquiry-based
-> payments the inputs remain discoverable through
-> `Payment.InquiryId → BILL_INQUIRIES.field_values`. Persisting and dispatching
-> direct-payment inputs is **not included in the current scope**; it requires a
-> separately agreed requirement/design decision (and any approved migration)
-> before implementation.
+`PaymentProcessingService` persists the merged effective inputs in
+`Payment.BillerInputsJson`, and `PaymentExecutionPipeline` merges
+`BillerInputsJson` with the persisted inquiry fields when preparing validation
+and dispatch. Input names currently use `RequiredField.Label` as a temporary key
+until a stable `Code` column is approved.
 
 ## Concurrency
 
@@ -98,19 +90,15 @@ the pipeline. An idempotency replay never re-dispatches an `Initiated` or
 
 ## Accepted scope limitations
 
-The following limits are explicitly approved for this GREEN slice. They are
-**accepted limitations, not completed features**:
+The following limit remains explicitly out of the current implementation scope:
 
-1. **Direct-payment inputs:** `BillerInputs` participate in the request fingerprint
-   only. They are not persisted and are not passed to the execution pipeline.
-   Persisting and dispatching them is **not included in the current scope**; it
-   requires a separately agreed requirement/design decision (and any approved
-   migration).
-2. **Pipeline failure recovery:** a payment that crashes before any hold exists
-   still remains `Initiated`, and a retry replays it without re-executing the
-   pipeline. Automatic initiation recovery remains out of scope. Terminal
-   wallet-outcome repair is implemented, but a `FundsHeld` payment whose biller is
-   unavailable remains blocked until retry or reconciliation resolves it.
+- **Pipeline failure recovery:** a payment that crashes before any hold exists
+  still remains `Initiated`, and a retry replays it without re-executing the
+  pipeline. Automatic initiation recovery remains out of scope. Terminal
+  wallet-outcome repair is implemented, but a `FundsHeld` payment whose biller is
+  unavailable remains blocked: the hold remains in place, no automatic
+  `FundsHeld` → `Failed`/`Refunded` transition is implemented, and Reconciliation
+  does not resolve `FundsHeld` payments.
 
 These limitations do not affect the idempotency guarantees covered by the approved
 unit and SQL Server tests: one payment per key, one pipeline execution per new
@@ -118,11 +106,13 @@ payment, and no cross-customer exposure.
 
 ## HTTP API status
 
-There is currently no HTTP payment-creation endpoint or HTTP exception mapping.
-`PaymentIdempotencyConflictException` is an application exception; mapping it to
-HTTP **409 Conflict** is a future API decision, not an implemented response.
-`CreatePaymentRequest` and `PaymentResult` are internal application DTOs. See
-[payment-api-reference.md](./payment-api-reference.md) for the route inventory.
+`POST /api/payments` maps the payment-creation flow to HTTP with idempotency
+headers. A same-key, same-request retry returns `200 OK` with
+`Idempotent-Replay: true`; a new payment returns `201 Created` with
+`Idempotent-Replay: false`; and `PaymentIdempotencyConflictException` maps to
+**409 Conflict**. Authentication, authorization, request fields, and other error
+mappings are documented in [payment-api-reference.md](./payment-api-reference.md)
+and the [production endpoint inventory](./api-endpoint-inventory.md).
 
 ## SQL Server integration tests
 
@@ -147,5 +137,7 @@ never silently weakened or removed.
 ## Dependency injection
 
 `PaymentProcessingService` and `IPaymentExecutionPipeline` are registered as scoped
-services in `Program.cs` (Person 3, Task 1). The API still does not map payment
-endpoints; those arrive with Task 8.
+services in `Program.cs` (Person 3, Task 1). Payment endpoints are mapped by
+`Program.cs` through `MapPaymentEndpoints()`; the routes are documented in
+[payment-api-reference.md](./payment-api-reference.md) and the
+[production endpoint inventory](./api-endpoint-inventory.md).

@@ -24,10 +24,10 @@ using PayLink.Api.Modules.FeesAndCommissions.Domain;
 using PayLink.Api.Modules.FeesAndCommissions.Presentation;
 using PayLink.Api.Modules.Notifications.Application.Interfaces;
 using PayLink.Api.Modules.Notifications.Infrastructure.Background;
+using PayLink.Api.Modules.Payments.Application.Interfaces;
 using PayLink.Api.Modules.Payments.Infrastructure.Background;
 using PayLink.Api.Modules.Payments.Infrastructure.Billers;
 using PayLink.Api.Modules.Payments.Presentation;
-using PaymentBillerAdapterInterface = PayLink.Api.Modules.Payments.Application.Interfaces.IBillerAdapter;
 
 namespace PayLink.Tests;
 
@@ -371,7 +371,7 @@ public sealed class ProductionHostIntegrationTests
         await using (var devDefault = await ProductionTestHost.StartAsync(environmentName: "Development"))
         {
             using var scope = devDefault.Services.CreateScope();
-            var adapters = scope.ServiceProvider.GetServices<PaymentBillerAdapterInterface>().ToArray();
+            var adapters = scope.ServiceProvider.GetServices<IPaymentBillerAdapter>().ToArray();
             var adapter = Assert.Single(adapters);
             Assert.IsType<PaymentBillerAdapter>(adapter);
         }
@@ -385,7 +385,7 @@ public sealed class ProductionHostIntegrationTests
             }))
         {
             using var scope = devSimulated.Services.CreateScope();
-            var adapters = scope.ServiceProvider.GetServices<PaymentBillerAdapterInterface>().ToArray();
+            var adapters = scope.ServiceProvider.GetServices<IPaymentBillerAdapter>().ToArray();
             var adapter = Assert.Single(adapters);
             Assert.IsType<SimulatedBillerAdapter>(adapter);
         }
@@ -399,7 +399,7 @@ public sealed class ProductionHostIntegrationTests
             }))
         {
             using var scope = prodForced.Services.CreateScope();
-            var adapters = scope.ServiceProvider.GetServices<PaymentBillerAdapterInterface>().ToArray();
+            var adapters = scope.ServiceProvider.GetServices<IPaymentBillerAdapter>().ToArray();
             var adapter = Assert.Single(adapters);
             Assert.IsType<PaymentBillerAdapter>(adapter);
         }

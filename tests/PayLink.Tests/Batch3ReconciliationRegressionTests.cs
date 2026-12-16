@@ -18,6 +18,8 @@ using PayLink.Api.Modules.AccountsAndWallet.Application.Interfaces;
 using PayLink.Api.Modules.AccountsAndWallet.Application.Services;
 using PayLink.Api.Modules.AccountsAndWallet.Infrastructure.Persistence;
 using PayLink.Api.Modules.Authentication.Application;
+using PayLink.Api.Modules.BillerCatalog.Application.Interfaces;
+using PayLink.Api.Modules.BillerCatalog.Application.Validators;
 using PayLink.Api.Modules.FeesAndCommissions.Application.Configuration;
 using PayLink.Api.Modules.FeesAndCommissions.Application.Interfaces;
 using PayLink.Api.Modules.FeesAndCommissions.Application.Services;
@@ -36,7 +38,6 @@ using PayLink.Api.Modules.Reconciliation.Application.Configuration;
 using PayLink.Api.Modules.Reconciliation.Application.DTOs;
 using PayLink.Api.Modules.Reconciliation.Application.Interfaces;
 using PayLink.Api.Modules.Reconciliation.Application.Services;
-using PaymentAdapterInterface = PayLink.Api.Modules.Payments.Application.Interfaces.IBillerAdapter;
 
 namespace PayLink.Tests;
 
@@ -977,7 +978,7 @@ public sealed class Batch3ReconciliationRegressionTests
             return new ReconciliationEnv(dbOptions, customerId, agentId, supportId, billerId, serviceId, clock);
         }
 
-        public async Task<CreatePaymentOutcome> CreatePaymentAsync(PaymentAdapterInterface adapter, CreatePaymentRequest request)
+        public async Task<CreatePaymentOutcome> CreatePaymentAsync(IPaymentBillerAdapter adapter, CreatePaymentRequest request)
         {
             await using var sp = BuildProvider(adapter);
             await using var scope = sp.CreateAsyncScope();
@@ -1019,7 +1020,7 @@ public sealed class Batch3ReconciliationRegressionTests
         public async Task<ImportSettlementResult> ImportWithAdapterAsync(
             DateOnly fileDate,
             string csv,
-            PaymentAdapterInterface adapter)
+            IPaymentBillerAdapter adapter)
         {
             await using var sp = BuildProvider(adapter);
             await using var scope = sp.CreateAsyncScope();
@@ -1051,7 +1052,7 @@ public sealed class Batch3ReconciliationRegressionTests
         public ReconciliationService CreateReconciliationService(PayLinkDbContext db) =>
             new(db, timeProvider: Clock);
 
-        private ServiceProvider BuildProvider(PaymentAdapterInterface adapter, long? maxBytes = null)
+        private ServiceProvider BuildProvider(IPaymentBillerAdapter adapter, long? maxBytes = null)
         {
             var services = new ServiceCollection();
             services.AddScoped(_ => NewContext());
@@ -1083,6 +1084,7 @@ public sealed class Batch3ReconciliationRegressionTests
             services.AddSingleton(adapter);
             services.AddScoped<IBillerAdapterRegistry, BillerAdapterRegistry>();
             services.AddLogging();
+            services.AddScoped<ICustomerInputValidator, CustomerInputValidator>();
             services.AddScoped<PaymentExecutionPipeline>();
             services.AddScoped<IPaymentExecutionPipeline>(sp => sp.GetRequiredService<PaymentExecutionPipeline>());
             services.AddScoped<IPaymentRetryExecutor>(sp => sp.GetRequiredService<PaymentExecutionPipeline>());
@@ -1102,7 +1104,7 @@ public sealed class Batch3ReconciliationRegressionTests
     internal sealed class StubBillerAdapter(
         string adapterKey,
         BillerDispatchResult? result = null,
-        BillerDispatchResult? queryStatusResult = null) : PaymentAdapterInterface
+        BillerDispatchResult? queryStatusResult = null) : IPaymentBillerAdapter
     {
         public bool CanHandle(string candidate) => string.Equals(candidate, adapterKey, StringComparison.OrdinalIgnoreCase);
         public Task<BillerDispatchResult> SendAsync(BillerDispatchRequest request, CancellationToken cancellationToken = default) =>
@@ -1115,7 +1117,7 @@ public sealed class Batch3ReconciliationRegressionTests
 
     private sealed class FailOnceStatusQueryAdapter(
         string adapterKey,
-        BillerDispatchResult queryStatusResult) : PaymentAdapterInterface
+        BillerDispatchResult queryStatusResult) : IPaymentBillerAdapter
     {
         private int _queryCount;
 

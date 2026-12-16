@@ -2,7 +2,7 @@ using PayLink.Api.Modules.BillerIntegration.Application.DTOs;
 
 namespace PayLink.Api.Modules.BillerIntegration.Application.Interfaces;
 
-public interface IBillerAdapter
+public interface IBillerProviderAdapter
 {
     string AdapterKey { get; }
 

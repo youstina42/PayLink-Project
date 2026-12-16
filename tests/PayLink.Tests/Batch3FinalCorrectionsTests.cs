@@ -661,15 +661,14 @@ public sealed class Batch3FinalCorrectionsTests
             "EGP",
             new Dictionary<string, string>());
 
-        IBillerAdapter billerAdapter = adapter;
-
-        var result = await billerAdapter.QueryStatusAsync(request);
+        var result = await ((PayLink.Api.Modules.Payments.Application.Interfaces.IPaymentBillerAdapter)adapter)
+            .QueryStatusAsync(request);
 
         Assert.Equal(BillerDispatchStatus.Unknown, result.Status);
         Assert.Equal(0, adapter.SendCount);
     }
 
-    private sealed class SendOnlyAdapter : IBillerAdapter
+    private sealed class SendOnlyAdapter : PayLink.Api.Modules.Payments.Application.Interfaces.IPaymentBillerAdapter
     {
         public int SendCount { get; private set; }
 

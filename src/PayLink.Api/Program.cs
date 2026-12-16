@@ -158,11 +158,11 @@ public partial class Program
             builder.Configuration.GetValue<bool>("Payments:UseSimulatedBillerAdapter");
         if (useSimulatedBillerAdapter)
         {
-            builder.Services.AddScoped<IBillerAdapter, SimulatedBillerAdapter>();
+            builder.Services.AddScoped<IPaymentBillerAdapter, SimulatedBillerAdapter>();
         }
         else
         {
-            builder.Services.AddScoped<IBillerAdapter,
+            builder.Services.AddScoped<IPaymentBillerAdapter,
                 PayLink.Api.Modules.BillerIntegration.Infrastructure.Adapters.PaymentBillerAdapter>();
         }
 

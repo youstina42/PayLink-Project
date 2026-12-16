@@ -9,6 +9,8 @@ using PayLink.Api.Data;
 using PayLink.Api.Modules.AccountsAndWallet.Application.Interfaces;
 using PayLink.Api.Modules.AccountsAndWallet.Application.Services;
 using PayLink.Api.Modules.AccountsAndWallet.Infrastructure.Persistence;
+using PayLink.Api.Modules.BillerCatalog.Application.Interfaces;
+using PayLink.Api.Modules.BillerCatalog.Application.Validators;
 using PayLink.Api.Modules.BillerIntegration.Application.DTOs;
 using PayLink.Api.Modules.BillerIntegration.Application.Interfaces;
 using PayLink.Api.Modules.BillerIntegration.Infrastructure.Callbacks;
@@ -32,7 +34,6 @@ using PayLink.Api.Modules.Reconciliation.Application.Configuration;
 using PayLink.Api.Modules.Reconciliation.Application.DTOs;
 using PayLink.Api.Modules.Reconciliation.Application.Interfaces;
 using PayLink.Api.Modules.Reconciliation.Application.Services;
-using PaymentAdapterInterface = PayLink.Api.Modules.Payments.Application.Interfaces.IBillerAdapter;
 
 namespace PayLink.Tests;
 
@@ -408,7 +409,7 @@ public sealed class Batch3SqlServerIntegrationTests
     private static async Task<CreatePaymentOutcome> CreatePaymentAsync(
         IsolatedSqlServerDatabase database,
         Guid customerId,
-        PaymentAdapterInterface adapter,
+        IPaymentBillerAdapter adapter,
         CreatePaymentRequest request)
     {
         await using var sp = BuildProvider(database, customerId, adapter);
@@ -419,7 +420,7 @@ public sealed class Batch3SqlServerIntegrationTests
     private static ServiceProvider BuildProvider(
         IsolatedSqlServerDatabase database,
         Guid actorUserId,
-        PaymentAdapterInterface adapter)
+        IPaymentBillerAdapter adapter)
     {
         var services = new ServiceCollection();
         services.AddScoped(_ => database.CreateContext());
@@ -449,6 +450,7 @@ public sealed class Batch3SqlServerIntegrationTests
         services.AddSingleton(adapter);
         services.AddScoped<IBillerAdapterRegistry, BillerAdapterRegistry>();
         services.AddLogging();
+        services.AddScoped<ICustomerInputValidator, CustomerInputValidator>();
         services.AddScoped<PaymentExecutionPipeline>();
         services.AddScoped<IPaymentExecutionPipeline>(sp => sp.GetRequiredService<PaymentExecutionPipeline>());
         services.AddScoped<IPaymentRetryExecutor>(sp => sp.GetRequiredService<PaymentExecutionPipeline>());
@@ -462,7 +464,7 @@ public sealed class Batch3SqlServerIntegrationTests
     private sealed class StaticAdapter(
         string adapterKey,
         BillerDispatchResult? sendResult = null,
-        BillerDispatchResult? queryResult = null) : PaymentAdapterInterface
+        BillerDispatchResult? queryResult = null) : IPaymentBillerAdapter
     {
         public bool CanHandle(string candidate) => string.Equals(candidate, adapterKey, StringComparison.OrdinalIgnoreCase);
         public Task<BillerDispatchResult> SendAsync(BillerDispatchRequest request, CancellationToken cancellationToken = default) =>

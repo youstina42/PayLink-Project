@@ -12,10 +12,11 @@ using PayLink.Api.Modules.AccountsAndWallet.Application.DTOs;
 using PayLink.Api.Modules.AccountsAndWallet.Application.Interfaces;
 using PayLink.Api.Modules.AccountsAndWallet.Application.Services;
 using PayLink.Api.Modules.AccountsAndWallet.Infrastructure.Persistence;
+using PayLink.Api.Modules.BillerCatalog.Application.Validators;
 using PayLink.Api.Modules.BillerIntegration.Application.DTOs;
-using PayLink.Api.Modules.BillerIntegration.Infrastructure.Callbacks;
+using PayLink.Api.Modules.BillerIntegration.Application.Interfaces;
 using PayLink.Api.Modules.BillerIntegration.Infrastructure.Adapters;
-using IntegrationBillerAdapter = PayLink.Api.Modules.BillerIntegration.Application.Interfaces.IBillerAdapter;
+using PayLink.Api.Modules.BillerIntegration.Infrastructure.Callbacks;
 using PayLink.Api.Modules.FeesAndCommissions.Application.Configuration;
 using PayLink.Api.Modules.FeesAndCommissions.Application.Services;
 using PayLink.Api.Modules.FeesAndCommissions.Domain;
@@ -1166,7 +1167,7 @@ public sealed class PaymentExecutionPipelineTests : IDisposable
 
     private async Task<CreatePaymentOutcome> ProcessAsync(
         PayLinkDbContext db,
-        IBillerAdapter? adapter,
+        IPaymentBillerAdapter? adapter,
         decimal amount,
         string key)
     {
@@ -1176,7 +1177,7 @@ public sealed class PaymentExecutionPipelineTests : IDisposable
 
     private async Task<CreatePaymentOutcome> ProcessAsync(
         PayLinkDbContext db,
-        IBillerAdapter[] adapters,
+        IPaymentBillerAdapter[] adapters,
         decimal amount,
         string key)
     {
@@ -1184,10 +1185,10 @@ public sealed class PaymentExecutionPipelineTests : IDisposable
         return await service.CreatePaymentAsync(NewRequest(amount, key));
     }
 
-    private PaymentProcessingService CreateService(PayLinkDbContext db, IBillerAdapter? adapter) =>
+    private PaymentProcessingService CreateService(PayLinkDbContext db, IPaymentBillerAdapter? adapter) =>
         CreateService(db, adapter is null ? [] : [adapter]);
 
-    private PaymentProcessingService CreateService(PayLinkDbContext db, IBillerAdapter[] adapters)
+    private PaymentProcessingService CreateService(PayLinkDbContext db, IPaymentBillerAdapter[] adapters)
     {
         var pipeline = CreatePipeline(db, adapters);
         return new PaymentProcessingService(db, pipeline);
@@ -1195,7 +1196,7 @@ public sealed class PaymentExecutionPipelineTests : IDisposable
 
     private PaymentExecutionPipeline CreatePipeline(
         PayLinkDbContext db,
-        IBillerAdapter[] adapters,
+        IPaymentBillerAdapter[] adapters,
         TimeSpan? retryClaimLease = null,
         TimeSpan? retryClaimRenewalInterval = null,
         PaymentsOptions? paymentsOptions = null)
@@ -1225,6 +1226,7 @@ public sealed class PaymentExecutionPipelineTests : IDisposable
             db,
             walletService,
             feeService,
+            new CustomerInputValidator(),
             registry,
             systemActorProvider,
             _paymentActorContext,
@@ -1422,7 +1424,7 @@ public sealed class PaymentExecutionPipelineTests : IDisposable
         db.SaveChanges();
     }
 
-    private sealed class DelegateBillerAdapter : IBillerAdapter
+    private sealed class DelegateBillerAdapter : IPaymentBillerAdapter
     {
         private readonly string _adapterKey;
         private readonly Func<BillerDispatchRequest, BillerDispatchResult> _send;
@@ -1460,7 +1462,7 @@ public sealed class PaymentExecutionPipelineTests : IDisposable
         }
     }
 
-    private sealed class AsyncDelegateBillerAdapter : IBillerAdapter
+    private sealed class AsyncDelegateBillerAdapter : IPaymentBillerAdapter
     {
         private readonly string _adapterKey;
         private readonly Func<BillerDispatchRequest, CancellationToken, Task<BillerDispatchResult>> _send;
@@ -1494,7 +1496,7 @@ public sealed class PaymentExecutionPipelineTests : IDisposable
 
     private sealed class FixedProviderResultAdapter(
         string adapterKey,
-        BillerPaymentResultDto paymentResult) : IntegrationBillerAdapter
+        BillerPaymentResultDto paymentResult) : IBillerProviderAdapter
     {
         public string AdapterKey { get; } = adapterKey;
 

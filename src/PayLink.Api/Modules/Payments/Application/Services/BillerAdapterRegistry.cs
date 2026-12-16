@@ -4,15 +4,15 @@ namespace PayLink.Api.Modules.Payments.Application.Services;
 
 public sealed class BillerAdapterRegistry : IBillerAdapterRegistry
 {
-    private readonly IReadOnlyList<IBillerAdapter> _adapters;
+    private readonly IReadOnlyList<IPaymentBillerAdapter> _adapters;
 
-    public BillerAdapterRegistry(IEnumerable<IBillerAdapter> adapters)
+    public BillerAdapterRegistry(IEnumerable<IPaymentBillerAdapter> adapters)
     {
         ArgumentNullException.ThrowIfNull(adapters);
         _adapters = adapters.ToArray();
     }
 
-    public IBillerAdapter? Resolve(string adapterKey)
+    public IPaymentBillerAdapter? Resolve(string adapterKey)
     {
         if (string.IsNullOrWhiteSpace(adapterKey))
         {

@@ -23,7 +23,7 @@ are not independently deployed microservices. See
 The SMS, email, and push sender adapters simulate delivery. Reconciliation's
 scheduled settlement source is filesystem-based. NetCo batch processing and
 live notification providers are not implemented. See the
-[FR-1–FR-28 compliance matrix](docs/reports/fr-1-to-fr-28-compliance-matrix.md)
+[FR-1–FR-28 compliance matrix](docs/reports/fr-1-to-28-compliance-matrix.md)
 for evidence and remaining limitations.
 
 ## Requirements and design

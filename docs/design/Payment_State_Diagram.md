@@ -33,11 +33,19 @@ stateDiagram-v2
     end note
 
     note right of Unknown
-      Uncertain payments are never refunded
-      automatically. Retries are scheduled
-      after 1, 5, and 15 minutes. The third
-      unresolved retry flags reconciliation;
-      no reconciliation module is implemented.
+      Uncertain payments are not refunded
+      merely because a response was missed.
+      Retries are scheduled after 1, 5, and
+      15 minutes. The third unresolved retry
+      flags awaiting reconciliation; the
+      Reconciliation module resolves
+      Unknown payments only when an
+      amount-matching settlement row is
+      confirmed by an independent,
+      non-resubmitting biller status query
+      returning PAID or FAILED. Otherwise,
+      funds stay held and a difference is
+      recorded for review.
     end note
 
     note right of Refunded
@@ -51,8 +59,9 @@ stateDiagram-v2
       TopUpNet's accepted response remains
       in SentToBiller without a state transition
       until its signed callback.
-      NetCo batch and settlement-file results
-      are not implemented.
+      NetCo batch is not implemented; the
+      Reconciliation module handles settlement
+      files separately.
     end note
 ```
 
@@ -81,9 +90,11 @@ is final and represents a pre-hold rejection.
 - The fraud chain runs **blocked account → velocity → daily limit** and halts
   on the first failure. See [payment-processing.md](../payment-processing.md)
   for its checks and exact rejection codes.
-- `Unknown` is resolved by a later TopUpNet callback or biller retry in the
-  current code. There is no implemented settlement-file/reconciliation
-  transition source.
+- `Unknown` is resolved by a later TopUpNet callback or biller retry, or by the
+  Reconciliation module through its settlement-resolution boundary only when an
+  amount-matching settlement row is confirmed by an independent, non-resubmitting
+  biller status query returning `PAID` or `FAILED`. Otherwise, funds remain held
+  and a difference is recorded for review.
 - A refund of a **completed** payment is a separate Accounts and Wallet request
   and approval workflow. It does not change `PaymentState`; `Refunded` here is
   only the terminal result of releasing a failed payment's hold.

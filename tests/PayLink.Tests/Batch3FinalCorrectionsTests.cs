@@ -1,3 +1,4 @@
+
 using System.Collections.Concurrent;
 using System.Text;
 using Microsoft.EntityFrameworkCore;
@@ -70,10 +71,20 @@ public sealed class Batch3FinalCorrectionsTests
         services.AddLogging(builder => builder.AddProvider(new CaptureProvider(logs)));
 
         await using var provider = services.BuildServiceProvider();
+
+        var queue = new TestReconciliationQueue(async reportDate =>
+        {
+            await using var scope = provider.CreateAsyncScope();
+
+            await scope.ServiceProvider
+                .GetRequiredService<DailyReconciliationJobService>()
+                .RunForDateAsync(reportDate, "daily-worker-test");
+        });
+
         using var worker = new DailyReconciliationWorker(
-            provider.GetRequiredService<IServiceScopeFactory>(),
-            env.Clock,
+            queue,
             provider.GetRequiredService<IOptions<ReconciliationOptions>>(),
+            env.Clock,
             provider.GetRequiredService<ILogger<DailyReconciliationWorker>>());
 
         await worker.StartAsync(CancellationToken.None);
@@ -425,6 +436,26 @@ public sealed class Batch3FinalCorrectionsTests
         Assert.Equal(0, await db.LedgerEntries.CountAsync(l => l.PaymentId == paymentId && (l.Type == "RELEASE" || l.Type == "CAPTURE")));
     }
 
+    private sealed class TestReconciliationQueue(
+        Func<DateOnly, Task> handler) : IReconciliationQueue
+    {
+        public Task PublishAsync(
+            DateOnly reportDate,
+            CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return handler(reportDate);
+        }
+
+        public Task ConsumeAsync(
+            Func<DateOnly, Task> handler,
+            CancellationToken cancellationToken = default)
+        {
+            throw new NotSupportedException(
+                "ConsumeAsync is not used by this test.");
+        }
+    }
+
     private sealed class DelegateSource(Func<Biller, DateOnly, Task<SettlementFileFetchResult>> handler) : ISettlementFileSource
     {
         public Task<SettlementFileFetchResult> TryFetchAsync(
@@ -472,6 +503,7 @@ public sealed class Batch3FinalCorrectionsTests
     private sealed class CaptureProvider(ConcurrentQueue<(LogLevel Level, string Message)> sink) : ILoggerProvider
     {
         public ILogger CreateLogger(string categoryName) => new CaptureLogger(sink);
+
         public void Dispose()
         {
         }
@@ -480,6 +512,7 @@ public sealed class Batch3FinalCorrectionsTests
         {
             public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
             public bool IsEnabled(LogLevel logLevel) => true;
+
             public void Log<TState>(
                 LogLevel logLevel,
                 EventId eventId,

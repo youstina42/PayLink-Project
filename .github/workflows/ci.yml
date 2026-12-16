@@ -39,10 +39,6 @@ jobs:
 
       - name: Create temporary Docker Compose environment
         env:
-          PAYLINK_CI_SQL_PASSWORD: ${{ env.PAYLINK_CI_SQL_PASSWORD }}
-          PAYLINK_CI_CALLBACK_SECRET: ${{ env.PAYLINK_CI_CALLBACK_SECRET }}
-          PAYLINK_CI_RABBITMQ_PASSWORD: ${{ env.PAYLINK_CI_RABBITMQ_PASSWORD }}
-          PAYLINK_CI_JWT_SIGNING_KEY: ${{ env.PAYLINK_CI_JWT_SIGNING_KEY }}
           ELECTROCO_SIGNING_SECRET: ${{ secrets.ELECTROCO_SIGNING_SECRET || env.PAYLINK_CI_ELECTROCO_SIGNING_SECRET }}
         run: |
           printf '%s\n' \
@@ -268,7 +264,6 @@ jobs:
           if [ -f "$RUNNER_TEMP/paylink-compose.env" ]; then
             docker compose --env-file "$RUNNER_TEMP/paylink-compose.env" down --remove-orphans
           else
-            echo "Compose environment file is missing. Trying cleanup without it."
-            docker compose down --remove-orphans
+            echo "::warning::Compose environment file is missing. Skipping cleanup because required Compose variables are unavailable."
           fi
 

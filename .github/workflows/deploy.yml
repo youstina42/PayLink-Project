@@ -1,3 +1,4 @@
+
 name: Deploy PayLink locally
 
 on:
@@ -20,7 +21,11 @@ jobs:
       github.event.workflow_run.event == 'push' &&
       github.event.workflow_run.head_branch == 'main' &&
       github.event.workflow_run.head_repository.full_name == github.repository
+
     runs-on: [self-hosted, windows, x64, paylink-deploy]
+
+    timeout-minutes: 30
+
     steps:
       - name: Check out the commit tested by CI
         uses: actions/checkout@v4
@@ -35,27 +40,40 @@ jobs:
           DEPLOY_SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
           git fetch --no-tags origin main
+
           if ($LASTEXITCODE -ne 0) {
             throw "Could not fetch the current main branch."
           }
+
           $latestMain = (git rev-parse FETCH_HEAD).Trim()
+
           if ($LASTEXITCODE -ne 0) {
             throw "Could not resolve the current main commit."
           }
+
           $deploySha = $env:DEPLOY_SHA.ToLowerInvariant()
+
           if ($latestMain -ne $deploySha) {
-            "deploy=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-            Write-Host "Skipping stale CI run; a newer commit is now at main."
+            "deploy=false" | Out-File `
+              -FilePath $env:GITHUB_OUTPUT `
+              -Append -Encoding utf8
+
+            Write-Host "Skipping stale CI run. A newer commit is now at main."
           }
           else {
-            "deploy=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+            "deploy=true" | Out-File `
+              -FilePath $env:GITHUB_OUTPUT `
+              -Append -Encoding utf8
+
+            Write-Host "Commit is current. Deployment can proceed."
           }
 
       - name: Deploy full Compose stack, verify health, and roll back on failure
         if: steps.freshness.outputs.deploy == 'true'
         shell: pwsh
+        env:
+          DEPLOY_SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
-          $deploySha = "${{ github.event.workflow_run.head_sha }}"
           & .\.github\scripts\deploy-local-compose.ps1 `
             -RepositoryRoot $env:GITHUB_WORKSPACE `
-            -DeploymentSha $deploySha
+            -DeploymentSha $env:DEPLOY_SHA

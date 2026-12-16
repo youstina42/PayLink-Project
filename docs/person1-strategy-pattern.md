@@ -146,6 +146,10 @@ Focused strategy/calculation tests in [`FeesAndCommissionsServiceTests.cs`](../t
 
 The tests also cover authorized updates, persisted-rule provisioning, auditing, commission idempotency and stored-fee use. The independently verified Task 4 suite reported **116 passed, 0 failed, 0 skipped**; Hard Case 4 passed against real SQL Server. Reported line coverage was 80.58% for the Fees and Commissions Domain and 83.69% for that module. These are module-specific measurements and do not establish project-wide domain coverage. Shared CI does not currently configure `PAYLINK_TEST_SQLSERVER`, so SQL Server execution is not guaranteed in CI.
 
-## Related API documentation
+## Related architecture documentation
 
-Neither assigned module currently registers HTTP routes. The documented proposed routes and their security prerequisites are in [`person1-api.md`](./person1-api.md) and [`person1-openapi.proposed.yaml`](./person1-openapi.proposed.yaml). The OpenAPI file is a proposal only; it is not the application’s generated OpenAPI document.
+The current production API routes are in the
+[`api-endpoint-inventory.md`](./api-endpoint-inventory.md). The old
+[`person1-openapi.proposed.yaml`](./person1-openapi.proposed.yaml) is retained
+as a deprecated historical proposal, not the current generated contract. The
+implemented-pattern inventory is in [`architecture-patterns.md`](./architecture-patterns.md).

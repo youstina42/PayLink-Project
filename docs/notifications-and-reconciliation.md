@@ -141,9 +141,27 @@ write an atomic `ReconciliationDifferenceResolved` audit log entry.
   Jobs skipped because identical content was already processed use
   `SKIPPED_DUPLICATE`; only newly processed reports count as generated.
 
+## Architecture and assignment acceptance
+
+| Module | Actual architecture | Requirement assessment | Confirmed remaining capability gap |
+|---|---|---|---|
+| Notifications | Layered module in the API host. `PaymentNotificationObserver` polls committed payment-history events and persists notification work; `NotificationWorker` consumes RabbitMQ wake-ups and SQL recovery polling. RabbitMQ is transport, SQL is durable state. | Satisfies asynchronous completion/failure (and Unknown) notification creation, SMS/email/push channel routing, templates, non-blocking payment processing, three retries after the initial failure, terminal `UNDELIVERED`, duplicate-event protection, and worker recovery. | The three senders in `Infrastructure/Providers/NotificationSenders.cs` simulate delivery; production SMS/email/push provider integrations and push-token resolution are not implemented. No provider contract/credentials were supplied, so none were invented. |
+| Reconciliation | Layered service module in the API host. Manual HTTP imports and `DailyReconciliationWorker` call `ReconciliationService`; payment settlement crosses the `IPaymentReconciliationSettlementService` boundary. RabbitMQ is not used for settlement processing. | Satisfies import, matching by biller/reference/provider reference/amount/currency/period, status and amount comparison, discrepancy reports, duplicate-content protection, corrected-file revisions, bounded retries, worker lease recovery, per-biller failure isolation, and safe handling of Unknown payments. | `FileSystemSettlementFileSource` is the implemented scheduled source. Production SFTP/HTTPS settlement connectors are not present. External provider status-query semantics remain limited to the adapters' implemented contracts. |
+
+These are internal modules, not independently deployed services. The
+event-driven element is the durable payment-history observer and queued
+notification delivery. Reconciliation is service-based inside the monolith.
+Existing regression tests cover duplicate observer processing, retry
+isolation, expired worker leases, duplicate settlement imports, file revisions,
+per-biller failures, and job recovery (see
+`tests/PayLink.Tests/Batch3NotificationsAndRabbitMqTests.cs` and
+`Batch3ReconciliationRegressionTests.cs`). Live provider, broker, and SQL
+execution depends on the corresponding integration-test configuration.
+
 ## Authentication
 
-`POST /api/auth/token` exchanges `userId` and `password` for a short-lived JWT.
+`POST /api/auth/token` exchanges a persisted UserId, normalized email address,
+or normalized mobile number plus password for a short-lived JWT.
 All notification and reconciliation endpoints require a bearer token. Customers
 may access only their own notifications. All reconciliation routes verify both
 JWT roles (`Admin`, `Support`, `SupportEmployee`) and the persisted user record

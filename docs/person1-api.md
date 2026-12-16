@@ -141,7 +141,7 @@ The project owner independently ran both test suites with SQL Server configured 
 
 All seven newly added SQL Server integration tests passed. From the latest solution report, [`coverage.cobertura.xml`](../tests/PayLink.Tests/TestResults/0d72a780-eac4-458d-b62a-cc0f56f7666d/coverage.cobertura.xml), AccountsAndWallet Domain line coverage is **71.43% (10/14)** and FeesAndCommissions Domain line coverage is **80.58% (112/139)**. These are solution-report, module-specific figures; the separate Person 1 project is not included in that report.
 
-The independent YAML, reference and example-schema checks are recorded, but a full formal OpenAPI validation remains outstanding. The 20 endpoint mappings described above are still not registered in the production host; the SQL-enabled test result does not change that integration status.
+The independent YAML, reference and example-schema checks are recorded, but a full formal OpenAPI validation remains outstanding. The historical note above that the 20 endpoint mappings were absent is superseded by the current production-host route registration and endpoint inventory. Current verification details and the remaining production-HTTP/SQL coverage boundary are recorded in [`paylink-hard-case-infrastructure-results.md`](reports/paylink-hard-case-infrastructure-results.md).
 
 ### Post-merge financial integration & documentation synchronization (14-12-2026)
 
@@ -153,6 +153,6 @@ The independent YAML, reference and example-schema checks are recorded, but a fu
 ## Remaining team dependencies
 
 - Biller Catalog must provide real persisted active service IDs (Electricity, Water, Mobile Top-Up, Internet) and an authorized provisioning workflow before `InitialFeeRuleProvisioner` can run (planned for a later batch; no IDs are fabricated).
-- Payment HTTP endpoints (payment creation, bill inquiry, payment status, search, retry, daily totals) and frontend auth helpers (email/mobile login, `/api/auth/me`, customer `mobileNumber` read-contract review) remain planned for Batches 2–4.
+- The payment HTTP endpoints (payment creation, bill inquiry, payment status, search, and daily totals), email/mobile login, `/api/auth/me`, and customer `mobileNumber` API responses are implemented in the current production host. The principal remaining gap is a SQL-backed production-host HTTP payment integration suite; the existing production-host tests use EF InMemory, while SQL Server tests exercise the underlying services/pipeline. See [`paylink-hard-case-infrastructure-results.md`](reports/paylink-hard-case-infrastructure-results.md).
 - Two teammate-owned payment-pipeline defects remain tracked for Batch 2: `PaymentExecutionPipeline.RepairCompletedOutcomeAsync` disposes `actorScope` before retrying agent commission, and `TopUpNetCallbackHandoff` executes agent commission inside the capture transaction without isolating commission failures.
 - Shared CI now executes both `PayLink.Tests` and `PayLink.Person1.Api.Tests` SQL Server integration tests in `.github/workflows/ci.yml`.

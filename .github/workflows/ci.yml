@@ -88,31 +88,49 @@ jobs:
           dotnet test tests/PayLink.Tests/PayLink.Tests.csproj -c Release --no-build --filter "FullyQualifiedName~SqlServerIntegration|FullyQualifiedName~BillerCatalogEndpointsTests"
           dotnet test tests/PayLink.Person1.Api.Tests/PayLink.Person1.Api.Tests.csproj -c Release --no-build --filter "FullyQualifiedName~SqlServerIntegration"
 
-      # Domain coverage check: CI fails if line coverage is below 70%.
-      - name: Domain coverage (70% minimum)
+      - name: Domain coverage for PayLink.Tests
         run: >
           dotnet test tests/PayLink.Tests/PayLink.Tests.csproj
           -c Release
           --no-build
           /p:CollectCoverage=true
-          /p:CoverletOutput=./TestResults/domain-coverage/
+          /p:CoverletOutput=./TestResults/domain-coverage/paylink-tests/
           /p:CoverletOutputFormat=cobertura
-          /p:Threshold=70
-          /p:ThresholdType=line
-          /p:ThresholdStat=Total
+          "/p:Include=[PayLink.Api]PayLink.Api.Modules.*.Domain.*"
+
+      - name: Domain coverage for PayLink.Person1.Api.Tests
+        run: >
+          dotnet test tests/PayLink.Person1.Api.Tests/PayLink.Person1.Api.Tests.csproj
+          -c Release
+          --no-build
+          /p:CollectCoverage=true
+          /p:CoverletOutput=./TestResults/domain-coverage/person1-tests/
+          /p:CoverletOutputFormat=cobertura
           "/p:Include=[PayLink.Api]PayLink.Api.Modules.*.Domain.*"
 
       - name: Install ReportGenerator
         if: always()
         run: dotnet tool install --global dotnet-reportgenerator-globaltool
 
-      - name: Generate HTML coverage report
-        if: always() && hashFiles('tests/PayLink.Tests/TestResults/domain-coverage/coverage.cobertura.xml') != ''
+      - name: Merge domain coverage and enforce 70% line threshold
+        if: always() && hashFiles('tests/PayLink.Tests/TestResults/domain-coverage/paylink-tests/coverage.cobertura.xml', 'tests/PayLink.Person1.Api.Tests/TestResults/domain-coverage/person1-tests/coverage.cobertura.xml') != ''
         run: >
           reportgenerator
-          -reports:"tests/PayLink.Tests/TestResults/domain-coverage/coverage.cobertura.xml"
+          -reports:"tests/PayLink.Tests/TestResults/domain-coverage/paylink-tests/coverage.cobertura.xml;tests/PayLink.Person1.Api.Tests/TestResults/domain-coverage/person1-tests/coverage.cobertura.xml"
           -targetdir:"coverage-report"
-          -reporttypes:Html
+          "-reporttypes:Html;Cobertura;TextSummary"
+
+      - name: Enforce merged domain line coverage
+        if: always() && hashFiles('coverage-report/Cobertura.xml') != ''
+        shell: pwsh
+        run: |
+          [xml]$coverage = Get-Content "coverage-report/Cobertura.xml"
+          $valid = [double]$coverage.coverage.'lines-valid'
+          $covered = [double]$coverage.coverage.'lines-covered'
+          if ($valid -le 0) { throw "Merged domain coverage contains no coverable lines." }
+          $percent = 100 * $covered / $valid
+          Write-Host ("Merged domain line coverage: {0:N2}% ({1}/{2})" -f $percent, $covered, $valid)
+          if ($percent -lt 70) { throw "Merged domain line coverage is below the required 70%." }
 
       - name: Upload domain coverage report
         if: always()

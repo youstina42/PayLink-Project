@@ -82,6 +82,24 @@ public sealed class FeesAndCommissionsServiceTests
         Assert.NotNull(result.PromotionId);
     }
 
+    [Fact]
+    public void Promotional_strategy_requires_an_applicable_promotion_and_returns_zero_fee()
+    {
+        var strategy = new PromotionalFeeStrategy();
+        var fixedRule = new FeeRuleConfiguration(FeeRuleType.Fixed, 2.50m, 0m, "[]");
+        var context = new FeeCalculationContext(120m, fixedRule, PromotionApplies: true);
+
+        Assert.Equal(FeeRuleType.Promotional, strategy.RuleType);
+        strategy.ValidateConfiguration(fixedRule);
+        Assert.Equal(0m, strategy.Calculate(context));
+        Assert.Throws<InvalidOperationException>(() =>
+            strategy.Calculate(context with { PromotionApplies = false }));
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            strategy.Calculate(context with { PaymentAmount = 0m }));
+        Assert.Throws<ArgumentException>(() => strategy.ValidateConfiguration(
+            fixedRule with { Type = FeeRuleType.Promotional }));
+    }
+
     [Theory]
     [InlineData(-1)]
     [InlineData(1)]

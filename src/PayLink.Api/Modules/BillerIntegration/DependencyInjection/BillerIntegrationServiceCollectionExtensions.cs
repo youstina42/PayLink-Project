@@ -11,6 +11,7 @@ namespace PayLink.Api.Modules.BillerIntegration.DependencyInjection;
 public static class BillerIntegrationServiceCollectionExtensions
 {
     private const int MinimumElectroCoSigningSecretBytes = 32;
+    private const int MinimumTopUpNetCallbackSecretBytes = 32;
 
     public static IServiceCollection AddBillerIntegration(
         this IServiceCollection services,
@@ -98,6 +99,12 @@ public static class BillerIntegrationServiceCollectionExtensions
         {
             throw new InvalidOperationException(
                 $"Production requires a non-empty externally configured value for '{key}'.");
+        }
+
+        if (Encoding.UTF8.GetByteCount(secret) < MinimumTopUpNetCallbackSecretBytes)
+        {
+            throw new InvalidOperationException(
+                $"Production configuration '{key}' must contain at least {MinimumTopUpNetCallbackSecretBytes} UTF-8 bytes.");
         }
     }
 

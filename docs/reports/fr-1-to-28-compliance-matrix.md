@@ -69,8 +69,8 @@ results.
    `paylink-hard-case-infrastructure-results.md`.
 5. Real SMS/push senders and production settlement-file transport are absent.
 6. NetCo's optional batch integration is absent.
-7. CI workflow edits have not been executed by GitHub Actions; deployment has
-   not been executed against a remote VM.
+7. CI workflow edits have not been executed by GitHub Actions; local Compose
+   deployment has not been executed on the team's self-hosted laptop.
 8. The required five new authentic prompt-log entries and five rejected
    suggestions cannot be reconstructed from available evidence without
    inventing conversations. The existing authentic log remains the source of

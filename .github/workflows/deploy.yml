@@ -1,4 +1,4 @@
-name: Deploy to Linux VM
+name: Deploy PayLink locally
 
 on:
   workflow_run:
@@ -10,7 +10,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: paylink-linux-vm-deploy
+  group: paylink-local-compose-deploy
   cancel-in-progress: false
 
 jobs:
@@ -20,7 +20,7 @@ jobs:
       github.event.workflow_run.event == 'push' &&
       github.event.workflow_run.head_branch == 'main' &&
       github.event.workflow_run.head_repository.full_name == github.repository
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, windows, x64, paylink-deploy]
     steps:
       - name: Check out the commit tested by CI
         uses: actions/checkout@v4
@@ -30,166 +30,32 @@ jobs:
 
       - name: Skip stale main-branch runs
         id: freshness
+        shell: pwsh
         env:
           DEPLOY_SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
-          set -euo pipefail
           git fetch --no-tags origin main
-          latest_main="$(git rev-parse FETCH_HEAD)"
-          if [[ "$latest_main" != "$DEPLOY_SHA" ]]; then
-            echo "deploy=false" >> "$GITHUB_OUTPUT"
-            echo "Skipping stale CI run; a newer commit is now at main."
-          else
-            echo "deploy=true" >> "$GITHUB_OUTPUT"
-          fi
+          if ($LASTEXITCODE -ne 0) {
+            throw "Could not fetch the current main branch."
+          }
+          $latestMain = (git rev-parse FETCH_HEAD).Trim()
+          if ($LASTEXITCODE -ne 0) {
+            throw "Could not resolve the current main commit."
+          }
+          $deploySha = $env:DEPLOY_SHA.ToLowerInvariant()
+          if ($latestMain -ne $deploySha) {
+            "deploy=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+            Write-Host "Skipping stale CI run; a newer commit is now at main."
+          }
+          else {
+            "deploy=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          }
 
-      - name: Validate deployment secrets
+      - name: Deploy full Compose stack, verify health, and roll back on failure
         if: steps.freshness.outputs.deploy == 'true'
-        env:
-          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
-          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
-          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
-          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
-          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        shell: pwsh
         run: |
-          set -euo pipefail
-          for name in DEPLOY_HOST DEPLOY_USER DEPLOY_SSH_KEY DEPLOY_PATH DEPLOY_KNOWN_HOSTS; do
-            if [[ -z "${!name}" ]]; then
-              echo "::error::GitHub secret $name is required."
-              exit 1
-            fi
-          done
-          if [[ ! "$DEPLOY_PATH" =~ ^/[A-Za-z0-9._/-]+$ || "$DEPLOY_PATH" == "/" ]]; then
-            echo "::error::DEPLOY_PATH must be an absolute Linux path without spaces or shell characters."
-            exit 1
-          fi
-
-      - name: Package tested commit
-        if: steps.freshness.outputs.deploy == 'true'
-        env:
-          DEPLOY_SHA: ${{ github.event.workflow_run.head_sha }}
-        run: git archive --format=tar.gz --output "$RUNNER_TEMP/paylink-$DEPLOY_SHA.tar.gz" "$DEPLOY_SHA"
-
-      - name: Deploy, verify health, and roll back on failure
-        if: steps.freshness.outputs.deploy == 'true'
-        env:
-          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
-          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
-          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
-          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
-          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
-          DEPLOY_SHA: ${{ github.event.workflow_run.head_sha }}
-        run: |
-          set -euo pipefail
-          key_file="$RUNNER_TEMP/paylink_deploy_key"
-          known_hosts_file="$RUNNER_TEMP/paylink_known_hosts"
-          archive="$RUNNER_TEMP/paylink-$DEPLOY_SHA.tar.gz"
-          target="$DEPLOY_USER@$DEPLOY_HOST"
-
-          printf '%s\n' "$DEPLOY_SSH_KEY" > "$key_file"
-          chmod 600 "$key_file"
-          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > "$known_hosts_file"
-          chmod 600 "$known_hosts_file"
-
-          ssh_options=(
-            -i "$key_file"
-            -o BatchMode=yes
-            -o IdentitiesOnly=yes
-            -o StrictHostKeyChecking=yes
-            -o "UserKnownHostsFile=$known_hosts_file"
-            -o ConnectTimeout=20
-            -o ServerAliveInterval=30
-          )
-
-          ssh "${ssh_options[@]}" "$target" "mkdir -p '$DEPLOY_PATH/incoming' '$DEPLOY_PATH/releases'"
-          scp "${ssh_options[@]}" "$archive" "$target:$DEPLOY_PATH/incoming/paylink-$DEPLOY_SHA.tar.gz"
-
-          ssh "${ssh_options[@]}" "$target" "bash -s -- '$DEPLOY_PATH' '$DEPLOY_SHA'" <<'REMOTE'
-          set -eu
-          deploy_root="$1"
-          deploy_sha="$2"
-          archive="$deploy_root/incoming/paylink-$deploy_sha.tar.gz"
-          release_dir="$deploy_root/releases/$deploy_sha"
-          current_link="$deploy_root/current"
-
-          case "$deploy_sha" in
-            *[!0-9a-f]*|'') echo "Invalid deployment commit SHA." >&2; exit 1 ;;
-          esac
-          if [ "${#deploy_sha}" -ne 40 ]; then
-            echo "Invalid deployment commit SHA length." >&2
-            exit 1
-          fi
-          if [ ! -f "$deploy_root/.env" ]; then
-            echo "Missing host configuration: $deploy_root/.env" >&2
-            exit 1
-          fi
-          if [ ! -f "$archive" ]; then
-            echo "Missing uploaded release archive." >&2
-            exit 1
-          fi
-
-          mkdir -p "$release_dir"
-          tar -xzf "$archive" -C "$release_dir"
-          rm -f "$archive"
-          printf '%s\n' "$deploy_sha" > "$release_dir/.paylink-deployed-sha"
-
-          compose() {
-            docker compose \
-              --project-name paylink \
-              --env-file "$deploy_root/.env" \
-              --file "$current_link/docker-compose.yml" \
-              "$@"
-          }
-
-          wait_for_health() {
-            attempt=1
-            while [ "$attempt" -le 30 ]; do
-              if curl --fail --silent --show-error --max-time 5 http://127.0.0.1:8080/health >/dev/null; then
-                return 0
-              fi
-              sleep 5
-              attempt=$((attempt + 1))
-            done
-            return 1
-          }
-
-          previous_release=""
-          if [ -L "$current_link" ]; then
-            previous_release="$(readlink -f "$current_link")"
-          fi
-
-          docker compose \
-            --project-name paylink \
-            --env-file "$deploy_root/.env" \
-            --file "$release_dir/docker-compose.yml" \
-            config --quiet
-
-          ln -sfn "$release_dir" "$deploy_root/current.next"
-          mv -Tf "$deploy_root/current.next" "$current_link"
-
-          rollback() {
-            echo "Deployment failed; restoring the previous release." >&2
-            if [ -n "$previous_release" ]; then
-              ln -sfn "$previous_release" "$deploy_root/current.rollback"
-              mv -Tf "$deploy_root/current.rollback" "$current_link"
-              compose up --detach --build --remove-orphans || return 1
-              wait_for_health
-            else
-              compose down || true
-              rm -f "$current_link"
-              return 0
-            fi
-          }
-
-          if ! compose up --detach --build --remove-orphans; then
-            rollback || echo "Rollback failed; manual recovery is required." >&2
-            exit 1
-          fi
-
-          if ! wait_for_health; then
-            rollback || echo "Rollback failed; manual recovery is required." >&2
-            exit 1
-          fi
-
-          echo "Deployed PayLink commit $deploy_sha successfully."
-          REMOTE
+          $deploySha = "${{ github.event.workflow_run.head_sha }}"
+          & .\.github\scripts\deploy-local-compose.ps1 `
+            -RepositoryRoot $env:GITHUB_WORKSPACE `
+            -DeploymentSha $deploySha

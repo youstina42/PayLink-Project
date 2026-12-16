@@ -129,13 +129,14 @@ images, and clean Compose containers without deleting volumes. The workflow
 change was not validated by a GitHub Actions run. Its mandatory integration
 infrastructure and environment variables are documented in `docs/ci.md`.
 
-The repository's remote deployment approach is a Linux VM over SSH, gated on a
-successful CI run on `main`; the deployment workflow source is retained. No
-remote VM deployment was performed or verified. The local Compose stack has
-SQL Server, RabbitMQ, API, and three mock billers. Earlier repository history
-records successful API/mock health checks, but this documentation pass did
-not rerun a local deployment. Safe setup and rollback guidance is in
-`docs/deployment.md`.
+The deployment workflow is configured to run after successful CI for a push
+to `main`, using a Windows self-hosted runner on the team's laptop. Its script
+builds and starts the complete Compose stack and checks SQL Server, RabbitMQ,
+mock-container, and API health. It tags application and mock images by commit
+and attempts rollback to the previous image set after a failed health check.
+This pipeline has not been run on the team's laptop, so no deployment success
+is claimed. Database migrations are not automatically reversed. Configuration
+and recovery limits are documented in `docs/deployment.md`.
 
 ## 9. ElectroCo v2 change request
 
@@ -151,7 +152,7 @@ measured guarantee.
 
 The one-page local, Cloud VM, and managed container service comparison—with
 current official pricing source links, assumptions, and an explanation of the
-team's implemented VM workflow—is in
+team's selected local Compose deployment—is in
 [`deployment-comparison.md`](./deployment-comparison.md). Exact cloud price
 figures are omitted because region, size, database tier, availability, traffic,
 and agreement inputs are unspecified.

@@ -172,10 +172,13 @@ the exact reproduction command, and result fields are documented in
 
 `.github/workflows/ci.yml` runs formatting, Release build, both test projects,
 SQL Server, Docker provider, and live RabbitMQ tests, merges domain coverage,
-and builds the Compose images. `.github/workflows/deploy.yml` targets a
-Linux VM over SSH only after successful push-based CI on `main`; pull requests
-are not deployed. The workflow is implemented in the repository, but no
-remote deployment is claimed for this documentation audit. See
+and builds the Compose images. After successful CI for a push to `main`,
+`.github/workflows/deploy.yml` uses a Windows self-hosted runner on the team's
+laptop to build and deploy the complete Compose stack, then checks SQL Server,
+RabbitMQ, all mock containers, and the API health endpoint. A failed
+deployment attempts to restore the previous tagged application and mock
+images; it does not roll back database migrations or delete persistent
+volumes. The pipeline has not yet been verified on the deployment laptop. See
 [`docs/ci.md`](docs/ci.md) and [`docs/deployment.md`](docs/deployment.md).
 
 The project has no approved production cloud SKU/region, public biller
@@ -204,7 +207,7 @@ not real financial processing.
 
 ```text
 PayLink-Project/
-├── .github/workflows/       CI and VM deployment
+├── .github/workflows/       CI and local Compose deployment
 ├── docs/                    Requirements, API, architecture, test, and ops docs
 ├── mocks/                   ElectroCo, AquaCo, and TopUpNet HTTP mocks
 ├── src/PayLink.Api/         Layered modular ASP.NET Core API

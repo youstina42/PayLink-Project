@@ -49,15 +49,27 @@ Provider tests require the running `electroco-mock`, `aquaco-mock`, and
 `PAYLINK_TEST_SQLSERVER`. The CI job sets these values explicitly and stores
 test result files under the runner temporary directory.
 
-The remote deployment workflow separately reads `DEPLOY_HOST`, `DEPLOY_USER`,
-`DEPLOY_SSH_KEY`, `DEPLOY_PATH`, and verified `DEPLOY_KNOWN_HOSTS` from GitHub
-repository secrets. It is not executed for pull-request CI.
+## Local deployment
+
+After a successful `CI` run caused by a push to `main`, `deploy.yml` checks
+out the tested commit and deploys it to the team's Windows laptop through a
+self-hosted runner labelled `paylink-deploy`. It also verifies that the commit
+is still the latest `main` commit before deployment. Pull requests and
+non-main pushes do not deploy.
+
+The runner reads its Compose secrets from an external local file selected by
+`PAYLINK_DEPLOY_ENV_FILE`; no deployment credentials are passed as GitHub
+Actions secrets. The Compose stack and health checks are described in
+[`deployment.md`](deployment.md). The workflow and script have not been run
+on the team's laptop, so source configuration is not proof of a successful
+deployment.
 
 ## Current verification boundary
 
-The workflow edits are present in the repository, but no GitHub Actions run
-was started or claimed during the documentation audit. Historical Release
-build/test results are identified as historical in the accompanying final
-report; no local test or build was run for the current documentation changes.
-Local success would not prove that GitHub-hosted Docker execution, repository
-secrets, or the `workflow_run` deployment handoff are configured correctly.
+The workflow and deployment-script edits are present in the repository, but
+no GitHub Actions run or self-hosted laptop deployment was started or claimed.
+Historical Release build/test results are identified as historical in the
+accompanying final report; no solution build or test run was performed for
+these deployment changes. Local source validation cannot prove that the
+GitHub-hosted Docker job, runner labels, local secrets file, or
+`workflow_run` handoff are configured correctly.

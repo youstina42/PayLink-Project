@@ -96,15 +96,25 @@ function Test-ContainerHealthy {
     return (($status -join '').Trim() -eq 'healthy')
 }
 
-function Test-ApiHealthy {
+
+function Test-HttpEndpointHealthy {
+    param(
+        [Parameter(Mandatory)]
+        [string]$Uri
+    )
     try {
-        $response = Invoke-WebRequest -Uri 'http://127.0.0.1:8080/health' -UseBasicParsing -TimeoutSec 5
+        $response = Invoke-WebRequest `
+            -Uri $Uri `
+            -UseBasicParsing `
+            -TimeoutSec 5
+
         return ($response.StatusCode -eq 200)
     }
     catch {
         return $false
     }
 }
+
 
 function Wait-ForStackHealth {
     param([int]$TimeoutSeconds = 300)
@@ -131,7 +141,10 @@ function Wait-ForStackHealth {
             $containersRunning -and
             (Test-ContainerHealthy -ContainerName 'paylink-database') -and
             (Test-ContainerHealthy -ContainerName 'paylink-rabbitmq') -and
-            (Test-ApiHealthy)
+            (Test-HttpEndpointHealthy -Uri 'http://127.0.0.1:8080/health') -and
+            (Test-HttpEndpointHealthy -Uri 'http://127.0.0.1:5101/health') -and
+            (Test-HttpEndpointHealthy -Uri 'http://127.0.0.1:5102/health') -and
+            (Test-HttpEndpointHealthy -Uri 'http://127.0.0.1:5103/health')
         ) {
             return $true
         }

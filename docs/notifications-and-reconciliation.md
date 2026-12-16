@@ -131,6 +131,13 @@ write an atomic `ReconciliationDifferenceResolved` audit log entry.
   a separately audited provider-status recheck and append a report without
   duplicating the settlement file or rows; prior reports and differences remain
   intact. Corrected files with a different hash create a new `RevisionNumber`.
+- `ReconciliationReport.IsProcessed` distinguishes an incomplete claim from a
+  finalized report. Phase A persists an unprocessed report before matching;
+  Phase C atomically persists the summary/discrepancies and marks it processed.
+  A replay resumes the same incomplete report after a process interruption.
+  Completed duplicate imports remain no-ops. The migration marks legacy reports
+  complete only when their summary or persisted discrepancies prove completion;
+  ambiguous zero-match reports remain eligible for replay.
 - `DailyReconciliationWorker` + `DailyReconciliationJobService` run nightly
   using `TimeProvider`, `ISettlementFileSource` (`FileSystemSettlementFileSource`
   when `Reconciliation:SettlementDirectory` is configured), and durable
@@ -151,9 +158,14 @@ write an atomic `ReconciliationDifferenceResolved` audit log entry.
 These are internal modules, not independently deployed services. The
 event-driven element is the durable payment-history observer and queued
 notification delivery. Reconciliation is service-based inside the monolith.
+Reconciliation does not access another module's financial mutation path, but
+its current payment, biller, and persisted-actor reads still use the shared
+`PayLinkDbContext`; these are known read-coupling boundaries, not independent
+module-owned query contracts. The settlement transition itself remains behind
+the Payments application interface.
 Existing regression tests cover duplicate observer processing, retry
 isolation, expired worker leases, duplicate settlement imports, file revisions,
-per-biller failures, and job recovery (see
+per-biller failures, job recovery, and interrupted-import replay (see
 `tests/PayLink.Tests/Batch3NotificationsAndRabbitMqTests.cs` and
 `Batch3ReconciliationRegressionTests.cs`). Live provider, broker, and SQL
 execution depends on the corresponding integration-test configuration.

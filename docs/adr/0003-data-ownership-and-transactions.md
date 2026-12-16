@@ -38,8 +38,11 @@ its application interface. Do not claim physical database isolation.
 
 Migrations and the EF model remain centralized. Module code should prefer
 interfaces and DTOs over direct cross-module entity mutation. Existing direct
-queries over the shared context are a known coupling, not evidence of separate
-storage ownership.
+read queries over the shared context are also a known coupling, not evidence
+of separate storage ownership or a fully enforced module boundary. In
+particular, Reconciliation reads payment, biller, and persisted-actor data
+through the shared context; financial changes still go through the Payments
+settlement interface.
 
 ## Transaction and concurrency rules
 
@@ -56,8 +59,13 @@ storage ownership.
   rules.
 - **Reconciliation persistence:** Import/finalization operations use explicit
   read-committed SQL transactions, unique constraints for content/import
-  identity, and row versions for concurrent difference decisions. Database
-  transactions do not remain open during external provider status calls.
+  identity, and row versions for concurrent difference decisions. Reports are
+  created with `IsProcessed = false` and marked complete atomically with the
+  final summary/discrepancies. Identical retries resume incomplete reports;
+  completed duplicates remain no-ops. The migration backfills legacy reports
+  from their persisted summary/difference evidence and leaves ambiguous reports
+  eligible for recovery. Database transactions do not remain open during
+  external provider status calls.
 - **Notifications:** Payment history events are committed with their payment
   transition. The observer later stores notification rows; a unique
   event/channel constraint prevents duplicate notification creation.
@@ -96,6 +104,9 @@ storage ownership.
   and permit cross-module coupling at compile time.
 - Central migrations require coordinated releases and careful historical-data
   preflight.
+- Logical ownership is not yet enforced for cross-module read projections;
+  replacing shared-context reads with module-owned DTO/query contracts remains
+  boundary-hardening work.
 - Async notification delivery is at-least-once where downstream providers
   lack idempotency support.
 

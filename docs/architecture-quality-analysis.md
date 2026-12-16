@@ -38,14 +38,18 @@ Reconciliation uses durable per-biller/date job rows and leases. It retries
 boundedly, records missing files, isolates a biller's failure from other
 billers, and can reclaim expired `RUNNING` jobs. Identical settlement imports
 are protected by content hashes and unique indexes; corrected content creates
-a later revision. Unknown payments remain held unless the payment-status
-adapter provides a definitive result.
+a later revision. A persisted report-completion marker lets a retry resume an
+import interrupted after the file/report claim; the final summary and
+discrepancies commit atomically with that marker. Unknown payments remain held
+unless the payment-status adapter provides a definitive result.
 
 Existing regression tests cover observer replay, SMS failure isolation,
 retry exhaustion and recovery, expired notification leases, RabbitMQ
 reconnection/consumer retry behavior, duplicate reconciliation imports,
 corrected-file revisions, per-biller failure isolation, and expired job-lease
-recovery. SQL Server and live RabbitMQ execution is environment-dependent;
+recovery. A focused regression test now covers an import interrupted after its
+initial report is persisted and successful replay of the same file. SQL Server
+and live RabbitMQ execution is environment-dependent;
 an in-memory/fake-broker pass does not prove production service availability.
 The API and hosted workers share a deployment; no multi-region design, uptime
 SLO, failover measurement, or external provider SLA is established here.

@@ -28,12 +28,14 @@ transaction complexity that would put wallet correctness at risk.
 
 Keep one deployable application with explicit business modules and layered
 responsibilities. Use in-process application interfaces for synchronous
-cross-module calls. Use persisted payment-history events plus
+cross-module financial operations. Use persisted payment-history events plus
 `PaymentNotificationObserver` for asynchronous notification decisions; persist
 notification rows before publishing RabbitMQ wake-up messages. Use RabbitMQ
 for Notifications only. Keep Reconciliation as an application service plus
 scheduled worker and settlement-file source; delegate financial outcomes to
-the Payments service interface.
+the Payments service interface. Reconciliation currently reads some payment,
+biller, and persisted-actor data through the shared context; this is a known
+read-coupling limitation, not a claim of fully enforced module isolation.
 
 The actual design is not a set of microservices and is not a fully
 event-sourced system. Payment history is an append-only event record for audit
@@ -59,14 +61,16 @@ and notification observation; the `Payment` row remains the current state.
 - Module contracts allow different internal evolution while sharing a host.
 - Durable event rows, SQL polling, RabbitMQ, and worker leases provide
   recoverable asynchronous notifications.
-- Reconciliation can call Payments through a narrow service interface while
-  remaining isolated from direct wallet mutation.
+- Reconciliation calls Payments through a narrow service interface for
+  financial transitions and cannot mutate wallets directly.
 
 ## Disadvantages and trade-offs
 
 - All modules share a process, release cadence, and central composition root.
 - Module separation is partly conventional: the shared project and
   `PayLinkDbContext` do not enforce compile-time or database-level isolation.
+- Some cross-module read projections still query the shared context directly;
+  introducing module-owned read contracts is future boundary-hardening work.
 - RabbitMQ improves asynchronous delivery but adds operations and still
   provides at-least-once, not universal exactly-once, external delivery.
 - A worker failure or resource spike shares host capacity with HTTP traffic;

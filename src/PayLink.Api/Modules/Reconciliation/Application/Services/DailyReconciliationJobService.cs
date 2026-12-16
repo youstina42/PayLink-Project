@@ -105,9 +105,14 @@ public sealed class DailyReconciliationJobService
                     await MarkCompletedAsync(jobId, owner, importResult, now, biller.Code, reportDate, cancellationToken);
                     reportsGenerated++;
                 }
-                else
+                else if (importResult.ProcessingComplete)
                 {
                     await MarkDuplicateSkippedAsync(jobId, owner, importResult, now, cancellationToken);
+                }
+                else
+                {
+                    throw new InvalidOperationException(
+                        "The identical settlement report is still incomplete and could not be resumed.");
                 }
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)

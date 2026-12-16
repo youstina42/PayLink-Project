@@ -392,6 +392,7 @@ public class ReconciliationReport
     public Guid SettlementFileId { get; set; }
     public DateOnly ReportDate { get; set; }
     public bool NoDifferences { get; set; }
+    public bool IsProcessed { get; set; }
     public int TotalSettlementRows { get; set; }
     public int MatchedCount { get; set; }
     public int ResolvedUnknownCount { get; set; }

@@ -148,7 +148,8 @@ public sealed class ReconciliationService : IReconciliationService
 
         var existingReplay = await TryBuildReplayResultAsync(billerId, fileDate, contentHash, cancellationToken);
         var reprocessExistingFile = existingReplay is not null &&
-            await HasUnresolvedUnknownDifferencesAsync(existingReplay.SettlementFileId, cancellationToken);
+            (!existingReplay.ProcessingComplete ||
+             await HasUnresolvedUnknownDifferencesAsync(existingReplay.SettlementFileId, cancellationToken));
         if (existingReplay is not null && !reprocessExistingFile)
         {
             _logger.LogInformation(
@@ -178,7 +179,13 @@ public sealed class ReconciliationService : IReconciliationService
                     settlementFile = await LoadSettlementFileForUpdateAsync(
                         existingReplay.SettlementFileId,
                         cancellationToken);
-                    if (!await HasUnresolvedUnknownDifferencesAsync(settlementFile.Id, cancellationToken))
+                    var previousReport = await _db.ReconciliationReports
+                        .Where(x => x.SettlementFileId == settlementFile.Id)
+                        .OrderByDescending(x => x.GeneratedAt)
+                        .FirstAsync(cancellationToken);
+                    var hasUnresolvedUnknownDifferences =
+                        await HasUnresolvedUnknownDifferencesAsync(settlementFile.Id, cancellationToken);
+                    if (previousReport.IsProcessed && !hasUnresolvedUnknownDifferences)
                     {
                         await CommitIfOpenAsync(claimTx, cancellationToken);
                         return await TryBuildReplayResultAsync(
@@ -189,74 +196,78 @@ public sealed class ReconciliationService : IReconciliationService
                             ?? existingReplay;
                     }
 
-                    var previousReport = await _db.ReconciliationReports
-                        .AsNoTracking()
-                        .Where(x => x.SettlementFileId == settlementFile.Id)
-                        .OrderByDescending(x => x.GeneratedAt)
-                        .FirstAsync(cancellationToken);
-                    if (now <= previousReport.GeneratedAt)
-                    {
-                        now = previousReport.GeneratedAt.AddTicks(1);
-                    }
-
                     rows = await _db.SettlementRows
                         .AsNoTracking()
                         .Where(x => x.SettlementFileId == settlementFile.Id)
                         .OrderBy(x => x.Id)
                         .ToListAsync(cancellationToken);
-                    report = new ReconciliationReport
-                    {
-                        Id = Guid.NewGuid(),
-                        SettlementFileId = settlementFile.Id,
-                        ReportDate = fileDate,
-                        GeneratedAt = now,
-                        TotalSettlementRows = rows.Count,
-                        MatchedCount = 0,
-                        ResolvedUnknownCount = 0,
-                        NoDifferences = false
-                    };
-                    _db.ReconciliationReports.Add(report);
 
-                    Guid auditActorId;
-                    string auditActorType;
-                    if (importActor is not null)
+                    if (!previousReport.IsProcessed)
                     {
-                        auditActorId = importActor.Id;
-                        auditActorType = "USER";
+                        report = previousReport;
                     }
                     else
                     {
-                        if (_systemActorProvider is null)
+                        if (now <= previousReport.GeneratedAt)
                         {
-                            throw new InvalidOperationException(
-                                "A persisted system actor is required to audit automated settlement reprocessing.");
+                            now = previousReport.GeneratedAt.AddTicks(1);
                         }
 
-                        var systemActor = await _systemActorProvider.GetAsync(cancellationToken);
-                        auditActorId = systemActor.UserId;
-                        auditActorType = "SYSTEM";
-                    }
-
-                    _db.AuditLogEntries.Add(new AuditLogEntry
-                    {
-                        Id = Guid.NewGuid(),
-                        ActorUserId = auditActorId,
-                        ActorType = auditActorType,
-                        Action = "SettlementFileReconciliationReprocessed",
-                        EntityType = "SettlementFile",
-                        EntityId = settlementFile.Id,
-                        Why = $"Reprocessed identical settlement content for provider status confirmation for {biller.Code} on {fileDate:yyyy-MM-dd}.",
-                        OldValue = previousReport.Id.ToString("D"),
-                        NewValue = JsonSerializer.Serialize(new
+                        report = new ReconciliationReport
                         {
-                            BillerCode = biller.Code,
-                            FileDate = fileDate,
-                            RevisionNumber = settlementFile.RevisionNumber,
-                            ReportId = report.Id,
-                            EvidenceSource = "ProviderStatusQuery"
-                        }),
-                        At = now
-                    });
+                            Id = Guid.NewGuid(),
+                            SettlementFileId = settlementFile.Id,
+                            ReportDate = fileDate,
+                            GeneratedAt = now,
+                            TotalSettlementRows = rows.Count,
+                            MatchedCount = 0,
+                            ResolvedUnknownCount = 0,
+                            NoDifferences = false,
+                            IsProcessed = false
+                        };
+                        _db.ReconciliationReports.Add(report);
+
+                        Guid auditActorId;
+                        string auditActorType;
+                        if (importActor is not null)
+                        {
+                            auditActorId = importActor.Id;
+                            auditActorType = "USER";
+                        }
+                        else
+                        {
+                            if (_systemActorProvider is null)
+                            {
+                                throw new InvalidOperationException(
+                                    "A persisted system actor is required to audit automated settlement reprocessing.");
+                            }
+
+                            var systemActor = await _systemActorProvider.GetAsync(cancellationToken);
+                            auditActorId = systemActor.UserId;
+                            auditActorType = "SYSTEM";
+                        }
+
+                        _db.AuditLogEntries.Add(new AuditLogEntry
+                        {
+                            Id = Guid.NewGuid(),
+                            ActorUserId = auditActorId,
+                            ActorType = auditActorType,
+                            Action = "SettlementFileReconciliationReprocessed",
+                            EntityType = "SettlementFile",
+                            EntityId = settlementFile.Id,
+                            Why = $"Reprocessed identical settlement content for provider status confirmation for {biller.Code} on {fileDate:yyyy-MM-dd}.",
+                            OldValue = previousReport.Id.ToString("D"),
+                            NewValue = JsonSerializer.Serialize(new
+                            {
+                                BillerCode = biller.Code,
+                                FileDate = fileDate,
+                                RevisionNumber = settlementFile.RevisionNumber,
+                                ReportId = report.Id,
+                                EvidenceSource = "ProviderStatusQuery"
+                            }),
+                            At = now
+                        });
+                    }
                 }
                 else
                 {
@@ -299,7 +310,8 @@ public sealed class ReconciliationService : IReconciliationService
                         TotalSettlementRows = rows.Count,
                         MatchedCount = 0,
                         ResolvedUnknownCount = 0,
-                        NoDifferences = false
+                        NoDifferences = false,
+                        IsProcessed = false
                     };
 
                     _db.SettlementFiles.Add(settlementFile);
@@ -834,6 +846,7 @@ public sealed class ReconciliationService : IReconciliationService
             persistedReport.MatchedCount = matched;
             persistedReport.ResolvedUnknownCount = resolvedUnknownCount;
             persistedReport.NoDifferences = differences.Count == 0;
+            persistedReport.IsProcessed = true;
             persistedReport.GeneratedAt = _timeProvider.GetUtcNow().UtcDateTime;
 
             if (differences.Count > 0)
@@ -928,7 +941,8 @@ public sealed class ReconciliationService : IReconciliationService
             reportRow.File.BillerId,
             reportRow.File.RevisionNumber,
             reportRow.File.IsAuthoritativeFinal,
-            reportRow.Report.ResolvedUnknownCount);
+            reportRow.Report.ResolvedUnknownCount,
+            reportRow.Report.IsProcessed);
     }
 
     public async Task<PagedResult<ReconciliationReportSummaryResponse>> ListReportsAsync(
@@ -1007,7 +1021,8 @@ public sealed class ReconciliationService : IReconciliationService
                 x.Report.ResolvedUnknownCount,
                 counts?.Total ?? 0,
                 counts?.Open ?? 0,
-                x.Report.NoDifferences);
+                x.Report.NoDifferences,
+                x.Report.IsProcessed);
         }).ToList();
 
         return new PagedResult<ReconciliationReportSummaryResponse>(items, page, pageSize, totalCount);
@@ -1262,7 +1277,8 @@ public sealed class ReconciliationService : IReconciliationService
             IsDuplicateReplay: true,
             RevisionNumber: existingFile.RevisionNumber,
             ResolvedUnknownCount: existingReport.ResolvedUnknownCount,
-            ReconciliationProcessed: false);
+            ReconciliationProcessed: false,
+            ProcessingComplete: existingReport.IsProcessed);
     }
 
     private async Task<bool> HasUnresolvedUnknownDifferencesAsync(

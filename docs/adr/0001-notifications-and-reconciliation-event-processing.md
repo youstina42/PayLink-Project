@@ -66,8 +66,16 @@ module communication without moving financial state changes outside Payments.
    revisions without overwriting prior reports. An identical replay with open
    `Unknown` discrepancies may append a report after another provider status
    query; prior reports remain unchanged and no second settlement file or
-   financial transaction is created. Pure duplicate skips are persisted as
-   `SKIPPED_DUPLICATE` job runs. `DailyReconciliationWorker`
+   financial transaction is created. Each report persists `IsProcessed`:
+   imports commit an incomplete report before matching and mark it processed
+   only in the same transaction that persists its final summary and
+   discrepancies. An identical replay resumes an incomplete report instead
+   of treating it as a completed duplicate. The migration classifies existing
+   reports as complete only when their persisted summary or discrepancies
+   provide completion evidence; an ambiguous zero-match report remains
+   resumable. Completed duplicates are persisted as `SKIPPED_DUPLICATE` job
+   runs, while an incomplete replay that another worker has not yet completed
+   remains retryable. `DailyReconciliationWorker`
    coordinates nightly per-biller runs via `RECONCILIATION_JOB_RUNS` atomic
    leases and `ISettlementFileSource`, isolating per-biller failures and
    handling missing files without inventing financial outcomes.
@@ -108,6 +116,11 @@ module communication without moving financial state changes outside Payments.
   Rejected — adds unnecessary operational and distributed-transaction overhead
   when the modular monolith already isolates modules cleanly behind interfaces
   and durable SQL Server leases.
+- **Add a RabbitMQ settlement-processing flow:** Rejected — Reconciliation
+  already has a separately owned application service, scheduled worker, file
+  source, durable job leases, and a Payments settlement interface. A broker
+  would add another retry/idempotency boundary without improving the current
+  synchronous import/report workflow.
 - **Auto-refund any `Unknown` payment absent from a settlement file:**
   Rejected — partial, delayed, or non-final settlement files could refund a
   payment the biller actually processed, causing financial loss. Final markers
@@ -149,6 +162,9 @@ module communication without moving financial state changes outside Payments.
   wake-ups and delivery, not as the financial system of record.
 - Reconciliation is service-based inside the monolith and calls
   `IPaymentReconciliationSettlementService` for payment outcomes. It does not
-  publish settlement decisions to RabbitMQ or mutate wallets directly.
+  publish settlement decisions to RabbitMQ or mutate wallets directly. Its
+  current payment, biller, and persisted-actor read projections still use the
+  shared `PayLinkDbContext`; these are known modular-monolith coupling rather
+  than independent service contracts.
 - The module-specific checks and remaining production-provider gaps are
   recorded in [`notifications-and-reconciliation.md`](../notifications-and-reconciliation.md).

@@ -11,6 +11,8 @@ using PayLink.Api.Data;
 using PayLink.Api.Modules.AccountsAndWallet.Application.Interfaces;
 using PayLink.Api.Modules.AccountsAndWallet.Application.Services;
 using PayLink.Api.Modules.AccountsAndWallet.Infrastructure.Persistence;
+using PayLink.Api.Modules.BillerCatalog.Application.Interfaces;
+using PayLink.Api.Modules.BillerCatalog.Application.Validators;
 using PayLink.Api.Modules.FeesAndCommissions.Application.Configuration;
 using PayLink.Api.Modules.FeesAndCommissions.Application.Interfaces;
 using PayLink.Api.Modules.FeesAndCommissions.Application.Services;
@@ -31,7 +33,6 @@ using PayLink.Api.Modules.Payments.Domain;
 using PayLink.Api.Modules.Payments.Infrastructure.Security;
 using RabbitMQ.Client;
 using RabbitMQ.Client.Events;
-using PaymentAdapterInterface = PayLink.Api.Modules.Payments.Application.Interfaces.IBillerAdapter;
 
 namespace PayLink.Tests;
 
@@ -603,14 +604,14 @@ public sealed class Batch3NotificationsAndRabbitMqTests
             return new NotificationPipelineEnv(dbOptions, customerId, electroServiceId, aquaServiceId, clock);
         }
 
-        public async Task<CreatePaymentOutcome> CreatePaymentAsync(PaymentAdapterInterface adapter, CreatePaymentRequest request)
+        public async Task<CreatePaymentOutcome> CreatePaymentAsync(IPaymentBillerAdapter adapter, CreatePaymentRequest request)
         {
             await using var sp = BuildProvider(adapter);
             await using var scope = sp.CreateAsyncScope();
             return await scope.ServiceProvider.GetRequiredService<IPaymentProcessingService>().CreatePaymentAsync(request);
         }
 
-        public async Task RunRetryAsync(PaymentAdapterInterface adapter, Guid retryId)
+        public async Task RunRetryAsync(IPaymentBillerAdapter adapter, Guid retryId)
         {
             await using var sp = BuildProvider(adapter);
             await using var scope = sp.CreateAsyncScope();
@@ -633,7 +634,7 @@ public sealed class Batch3NotificationsAndRabbitMqTests
             await svc.ProcessPendingAsync();
         }
 
-        private ServiceProvider BuildProvider(PaymentAdapterInterface adapter)
+        private ServiceProvider BuildProvider(IPaymentBillerAdapter adapter)
         {
             var services = new ServiceCollection();
             services.AddScoped(_ => NewContext());
@@ -661,6 +662,7 @@ public sealed class Batch3NotificationsAndRabbitMqTests
             services.AddSingleton(adapter);
             services.AddScoped<IBillerAdapterRegistry, BillerAdapterRegistry>();
             services.AddLogging();
+            services.AddScoped<ICustomerInputValidator, CustomerInputValidator>();
             services.AddScoped<PaymentExecutionPipeline>();
             services.AddScoped<IPaymentExecutionPipeline>(sp => sp.GetRequiredService<PaymentExecutionPipeline>());
             services.AddScoped<IPaymentRetryExecutor>(sp => sp.GetRequiredService<PaymentExecutionPipeline>());
@@ -678,7 +680,7 @@ public sealed class Batch3NotificationsAndRabbitMqTests
     private sealed class StubAdapter(
         string adapterKey,
         BillerDispatchResult? sendResult = null,
-        BillerDispatchResult? queryResult = null) : PaymentAdapterInterface
+        BillerDispatchResult? queryResult = null) : IPaymentBillerAdapter
     {
         public bool CanHandle(string candidate) => string.Equals(candidate, adapterKey, StringComparison.OrdinalIgnoreCase);
         public Task<BillerDispatchResult> SendAsync(BillerDispatchRequest request, CancellationToken cancellationToken = default) =>

@@ -6,13 +6,13 @@ namespace PayLink.Api.Modules.Payments.Infrastructure.Billers;
 /// <summary>
 /// In-process stand-in for the real biller transports while external biller
 /// connectivity is outside this task's scope. It still goes through the same
-/// <see cref="IBillerAdapter"/> seam as a real REST/XML/batch adapter, so
+/// <see cref="IPaymentBillerAdapter"/> seam as a real REST/XML/batch adapter, so
 /// replacing it later does not change the payment pipeline.
 ///
 /// NetCo is modelled as a batch biller: a dispatch is queued and the payment
 /// remains in <c>SentToBiller</c> until its result file is reconciled.
 /// </summary>
-public sealed class SimulatedBillerAdapter : IBillerAdapter
+public sealed class SimulatedBillerAdapter : IPaymentBillerAdapter
 {
     private static readonly HashSet<string> SupportedAdapterKeys = new(StringComparer.OrdinalIgnoreCase)
     {

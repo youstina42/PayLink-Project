@@ -13,7 +13,8 @@ JSON request/response field names use ASP.NET Core's web JSON defaults
 `GET /openapi/v1.json` only in the Development environment. No Swagger UI is
 configured. The generated document describes all routes currently mapped by
 `Program.cs`: Authentication, Accounts and Wallet, Fees and Commissions,
-Biller Catalog, TopUpNet callback, Notifications, Reconciliation, and `/health`.
+Biller Catalog, Payments, Notifications, TopUpNet callback, Reconciliation,
+Reports, and `/health`.
 Global `ProblemDetails` exception handling is configured for unexpected server
 errors without exposing internal exception details, and CORS is allowlisted
 through `Cors:AllowedOrigins` (including `http://localhost:5173` and

@@ -7,7 +7,7 @@ namespace PayLink.Api.Modules.Payments.Application.Interfaces;
 /// from <see cref="IBillerAdapterRegistry"/> before any money is held, so a biller
 /// without a configured adapter is rejected without touching the wallet.
 /// </summary>
-public interface IBillerAdapter
+public interface IPaymentBillerAdapter
 {
     /// <summary>
     /// Returns whether this adapter can handle the persisted <c>Biller.AdapterKey</c>.

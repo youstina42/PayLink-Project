@@ -5,7 +5,6 @@ using PayLink.Api.Modules.BillerIntegration.Application.Interfaces;
 using PayLink.Api.Modules.BillerIntegration.DependencyInjection;
 using PayLink.Api.Modules.BillerIntegration.Infrastructure.Adapters;
 using PayLink.Api.Modules.Payments.Application.DTOs;
-using IntegrationBillerAdapter = PayLink.Api.Modules.BillerIntegration.Application.Interfaces.IBillerAdapter;
 
 namespace PayLink.Tests.BillerIntegration.Unit;
 
@@ -32,7 +31,7 @@ public sealed class BillerExtensibilityTests
 
         // This is the only registration a separately developed biller integration adds.
         services.AddScoped<NorthstarAdapter>();
-        services.AddScoped<IntegrationBillerAdapter>(
+        services.AddScoped<IBillerProviderAdapter>(
             provider => provider.GetRequiredService<NorthstarAdapter>());
 
         using var provider = services.BuildServiceProvider();
@@ -60,7 +59,7 @@ public sealed class BillerExtensibilityTests
         Assert.Equal("PL-NORTHSTAR-REFERENCE", northstar.LastClientReference);
     }
 
-    private sealed class NorthstarAdapter(IConfiguration configuration) : IntegrationBillerAdapter
+    private sealed class NorthstarAdapter(IConfiguration configuration) : IBillerProviderAdapter
     {
         public string AdapterKey => "northstar";
 

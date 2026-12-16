@@ -53,7 +53,7 @@ module communication without moving financial state changes outside Payments.
    exactly-once hold capture/release, isolated agent commission processing, and
    atomic financial audits. Settlement rows and file absence are not financial
    evidence. Reconciliation may settle an `Unknown` payment only from a
-   definitive `IBillerAdapter.QueryStatusAsync` response for that persisted
+   definitive `IPaymentBillerAdapter.QueryStatusAsync` response for that persisted
    payment; the query contract must never submit a new payment, and its default
    implementation returns `Unknown`. Ambiguous `NotFound`, unsupported, pending,
    or unknown responses preserve the hold and create a support-review

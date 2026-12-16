@@ -13,6 +13,8 @@ public static class BillerCatalogServiceCollectionExtensions
         services.AddScoped<IBillerCatalogService, BillerCatalogService>();
         services.AddScoped<IBillerCatalogRepository, BillerCatalogRepository>();
         services.AddScoped<CustomerInputValidator>();
+        services.AddScoped<ICustomerInputValidator>(provider =>
+            provider.GetRequiredService<CustomerInputValidator>());
 
         return services;
     }

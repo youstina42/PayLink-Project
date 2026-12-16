@@ -6,7 +6,7 @@ using PayLink.Api.Modules.BillerIntegration.Application.Interfaces;
 
 namespace PayLink.Api.Modules.BillerIntegration.Infrastructure.Adapters;
 
-public sealed class AquaCoAdapter(HttpClient httpClient) : IBillerAdapter
+public sealed class AquaCoAdapter(HttpClient httpClient) : IBillerProviderAdapter
 {
     private static readonly XNamespace Soap = "http://schemas.xmlsoap.org/soap/envelope/";
     private static readonly XNamespace Aqua = "http://paylink.local/aquaco";

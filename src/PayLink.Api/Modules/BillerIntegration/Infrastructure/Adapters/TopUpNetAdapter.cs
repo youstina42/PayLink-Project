@@ -7,7 +7,7 @@ using PayLink.Api.Modules.BillerIntegration.Application.Interfaces;
 
 namespace PayLink.Api.Modules.BillerIntegration.Infrastructure.Adapters;
 
-public sealed class TopUpNetAdapter(HttpClient httpClient, string callbackUrl) : IBillerAdapter
+public sealed class TopUpNetAdapter(HttpClient httpClient, string callbackUrl) : IBillerProviderAdapter
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     private static readonly TimeSpan PaymentTimeout = TimeSpan.FromSeconds(10);

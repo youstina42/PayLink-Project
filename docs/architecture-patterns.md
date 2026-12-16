@@ -10,7 +10,7 @@ commit message is not presented as a verbatim AI conversation.
 
 | Pattern | Module(s) | Main implementation | Folder |
 |---|---|---|---|
-| Adapter | Biller Integration; Payments | `IBillerAdapter`, `ElectroCoAdapter`, `AquaCoAdapter`, `TopUpNetAdapter`, `PaymentBillerAdapter` | `src/PayLink.Api/Modules/BillerIntegration/Infrastructure/Adapters/`; `src/PayLink.Api/Modules/Payments/Application/Interfaces/` |
+| Adapter | Biller Integration; Payments | `IBillerProviderAdapter`, `IPaymentBillerAdapter`, `ElectroCoAdapter`, `AquaCoAdapter`, `TopUpNetAdapter`, `PaymentBillerAdapter` | `src/PayLink.Api/Modules/BillerIntegration/Infrastructure/Adapters/`; `src/PayLink.Api/Modules/Payments/Application/Interfaces/` |
 | Factory | Biller Integration | `IBillerAdapterFactory`, `BillerAdapterFactory` | `src/PayLink.Api/Modules/BillerIntegration/Application/Interfaces/`; `Infrastructure/Adapters/` |
 | Strategy | Fees and Commissions | `IFeeCalculationStrategy`, `FixedFeeStrategy`, `PercentageFeeStrategy`, `TieredFeeStrategy`, `PromotionalFeeStrategy` | `src/PayLink.Api/Modules/FeesAndCommissions/Domain/` |
 | State | Payments | `Payment`, `PaymentStateBehavior`, `IPaymentStateBehavior`, state behavior implementations | `src/PayLink.Api/Modules/Payments/Domain/`; entity in `src/PayLink.Api/Data/Entities.cs` |
@@ -37,9 +37,10 @@ an independent command dispatcher/handler abstraction.
   `Unknown`, which is safe but means a provider without a definitive query
   cannot automatically resolve an uncertain payment.
 - **Final implementation:** `ElectroCoAdapter`, `AquaCoAdapter`, and
-  `TopUpNetAdapter` implement the integration `IBillerAdapter`.
-  `PaymentBillerAdapter` translates the integration result into the Payments
-  outcome contract. Internal callers receive `decimal` EGP amounts; only the
+  `TopUpNetAdapter` implement the provider `IBillerProviderAdapter`.
+  `PaymentBillerAdapter` implements the Payments `IPaymentBillerAdapter`
+  contract and translates the integration result into the Payments outcome
+  contract. Internal callers receive `decimal` EGP amounts; only the
   ElectroCo adapter handles integer piasters and request signatures.
 - **Advantages and trade-offs:** Protocol changes stay behind provider
   adapters and provider tests. Each adapter still requires explicit DI

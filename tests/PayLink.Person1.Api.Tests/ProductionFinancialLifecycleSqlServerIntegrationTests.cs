@@ -9,6 +9,8 @@ using PayLink.Api.Modules.AccountsAndWallet.Application.Interfaces;
 using PayLink.Api.Modules.AccountsAndWallet.Application.Services;
 using PayLink.Api.Modules.AccountsAndWallet.Domain;
 using PayLink.Api.Modules.AccountsAndWallet.Infrastructure.Persistence;
+using PayLink.Api.Modules.BillerCatalog.Application.Interfaces;
+using PayLink.Api.Modules.BillerCatalog.Application.Validators;
 using PayLink.Api.Modules.BillerIntegration.Application.DTOs;
 using PayLink.Api.Modules.BillerIntegration.Application.Interfaces;
 using PayLink.Api.Modules.BillerIntegration.Infrastructure.Callbacks;
@@ -27,7 +29,6 @@ using PayLink.Api.Modules.Payments.Application.Services;
 using PayLink.Api.Modules.Payments.Application.Services.FraudChecks;
 using PayLink.Api.Modules.Payments.Domain;
 using PayLink.Api.Modules.Payments.Infrastructure.Security;
-using IBillerAdapter = PayLink.Api.Modules.Payments.Application.Interfaces.IBillerAdapter;
 
 namespace PayLink.Person1.Api.Tests;
 
@@ -1127,7 +1128,7 @@ public sealed class ProductionFinancialLifecycleSqlServerIntegrationTests
     private static ServiceProvider BuildProductionServiceProvider(
         Person1SqlServerDatabase database,
         IAccountsAndWalletActorContext innerActorContext,
-        IBillerAdapter billerAdapter,
+        IPaymentBillerAdapter billerAdapter,
         TimeProvider timeProvider,
         decimal agentCommissionRatePercent = 40m)
     {
@@ -1176,6 +1177,7 @@ public sealed class ProductionFinancialLifecycleSqlServerIntegrationTests
         services.AddSingleton(billerAdapter);
         services.AddScoped<IBillerAdapterRegistry, BillerAdapterRegistry>();
         services.AddScoped<IPaymentSystemActorProvider, PaymentSystemActorProvider>();
+        services.AddScoped<ICustomerInputValidator, CustomerInputValidator>();
         services.AddScoped<PaymentExecutionPipeline>();
         services.AddScoped<IPaymentExecutionPipeline>(provider =>
             provider.GetRequiredService<PaymentExecutionPipeline>());
@@ -1435,7 +1437,7 @@ public sealed class ProductionFinancialLifecycleSqlServerIntegrationTests
     private sealed class SequencedBillerAdapter(
         string adapterKey,
         BillerDispatchResult sendResult,
-        params BillerDispatchResult[] queryResults) : IBillerAdapter
+        params BillerDispatchResult[] queryResults) : IPaymentBillerAdapter
     {
         private readonly ConcurrentQueue<BillerDispatchResult> _queryResults = new(queryResults);
         private int _sendCount;
@@ -1474,7 +1476,7 @@ public sealed class ProductionFinancialLifecycleSqlServerIntegrationTests
         }
     }
 
-    private sealed class AlwaysSuccessBillerAdapter(string adapterKey) : IBillerAdapter
+    private sealed class AlwaysSuccessBillerAdapter(string adapterKey) : IPaymentBillerAdapter
     {
         private int _invocationCount;
 

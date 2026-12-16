@@ -144,7 +144,7 @@ Focused strategy/calculation tests in [`FeesAndCommissionsServiceTests.cs`](../t
 - `Multiple_active_promotions_are_rejected_as_ambiguous`
 - `Updated_persisted_fee_rule_applies_to_new_calculations_without_changing_existing_payment`
 
-The tests also cover authorized updates, persisted-rule provisioning, auditing, commission idempotency and stored-fee use. The independently verified Task 4 suite reported **116 passed, 0 failed, 0 skipped**; Hard Case 4 passed against real SQL Server. Reported line coverage was 80.58% for the Fees and Commissions Domain and 83.69% for that module. These are module-specific measurements and do not establish project-wide domain coverage. Shared CI does not currently configure `PAYLINK_TEST_SQLSERVER`, so SQL Server execution is not guaranteed in CI.
+The tests also cover authorized updates, persisted-rule provisioning, auditing, commission idempotency and stored-fee use. Historical local measurement: the Task 4 suite was reported as **116 passed, 0 failed, 0 skipped**, with Hard Case 4 reported as passing against real SQL Server. Reported line coverage was 80.58% for the Fees and Commissions Domain and 83.69% for that module. These are module-specific measurements and do not establish project-wide domain coverage; the report artifact is not present in the current workspace, so these historical figures could not be independently verified or reproduced. Shared CI is configured to supply `PAYLINK_TEST_SQLSERVER` to both test projects and reject missing, failed, or skipped required SQL integration results; see [ci.md](./ci.md).
 
 ## Related architecture documentation
 

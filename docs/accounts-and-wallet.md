@@ -205,4 +205,4 @@ The project owner independently ran both test suites with SQL Server configured 
 | `PayLink.Person1.Api.Tests` | 49 | 0 | 0 |
 | Combined | 165 | 0 | 0 |
 
-All seven newly added Person 1 SQL Server integration tests passed in that run. The latest solution Cobertura report, [`coverage.cobertura.xml`](../tests/PayLink.Tests/TestResults/0d72a780-eac4-458d-b62a-cc0f56f7666d/coverage.cobertura.xml), reports AccountsAndWallet Domain line coverage of **71.43% (10/14 lines)**. These are module-specific measurements, not a project-wide coverage claim.
+Historical local measurement: seven newly added Person 1 SQL Server integration tests were reported as passing in that run, and a local solution Cobertura report (`coverage.cobertura.xml`, generated under the untracked `tests/PayLink.Tests/TestResults/` output) was reported to show AccountsAndWallet Domain line coverage of **71.43% (10/14 lines)**. That report artifact is not present in the current workspace, so these results could not be independently verified or reproduced. These are module-specific measurements, not a project-wide coverage claim.

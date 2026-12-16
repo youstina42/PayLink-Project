@@ -2,7 +2,7 @@
 
 ## Adapter boundary and outcomes
 
-`IBillerAdapter` hides provider communication behind `InquireAsync`, `SubmitPaymentAsync`, and `QueryPaymentStatusAsync`. `BillerAdapterFactory` selects adapters case-insensitively by trimmed catalog key: `electroco`, `aquaco`, or `topupnet` (and Biller Catalog normalizes stored `AdapterKey` values to trimmed lowercase). In `Program.cs`, the real `PaymentBillerAdapter` is registered by default across environments; `SimulatedBillerAdapter` is enabled only when running in `Development` or `Testing` with `Payments:UseSimulatedBillerAdapter=true`.
+`IBillerProviderAdapter` hides provider communication behind `InquireAsync`, `SubmitPaymentAsync`, and `QueryPaymentStatusAsync`. `BillerAdapterFactory` selects adapters case-insensitively by trimmed catalog key: `electroco`, `aquaco`, or `topupnet` (and Biller Catalog normalizes stored `AdapterKey` values to trimmed lowercase). In `Program.cs`, the real `PaymentBillerAdapter` is registered by default across environments; `SimulatedBillerAdapter` is enabled only when running in `Development` or `Testing` with `Payments:UseSimulatedBillerAdapter=true`.
 
 - `Succeeded` means the provider confirmed payment success.
 - `Failed` is reserved for an unambiguous, documented rejection.

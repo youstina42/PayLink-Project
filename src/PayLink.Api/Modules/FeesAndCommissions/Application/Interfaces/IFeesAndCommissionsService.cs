@@ -16,6 +16,19 @@ public interface IFeesAndCommissionsService
         FeeRuleProvisioningRequest request,
         CancellationToken cancellationToken = default);
 
+    Task<IReadOnlyList<FeeRuleDto>> GetFeeRulesAsync(
+        Guid actorUserId,
+        CancellationToken cancellationToken = default);
+
+    Task<FeeRuleDto?> GetFeeRuleAsync(
+        Guid feeRuleId,
+        Guid actorUserId,
+        CancellationToken cancellationToken = default);
+
+    Task<FeeRuleDto> CreateFeeRuleAsync(
+        CreateFeeRuleRequest request,
+        CancellationToken cancellationToken = default);
+
     Task<FeeRuleDto> UpdateFeeRuleAsync(
         UpdateFeeRuleRequest request,
         CancellationToken cancellationToken = default);

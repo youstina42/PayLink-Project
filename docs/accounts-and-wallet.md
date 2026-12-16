@@ -6,9 +6,14 @@ The AccountsAndWallet module provides customer registration and account manageme
 
 The current requirements specify EGP for wallet examples and limits and do not define additional supported currencies. The module therefore accepts EGP and rejects other currency codes. Card top-ups are simulated; no card processor is integrated.
 
-## Person 1 final implementation status
+## Production implementation status
 
-The module contains 13 minimal-API mappings in its Presentation folder. Production [`Program.cs`](../src/PayLink.Api/Program.cs) does not call `MapAccountsAndWalletEndpoints`, so these are implemented module mappings, not routes currently available from the production application. Production authentication and authorization middleware are also not configured.
+The AccountsAndWallet minimal-API mappings are registered by production
+[`Program.cs`](../src/PayLink.Api/Program.cs), together with JWT
+authentication/authorization middleware, safe ProblemDetails handling, and
+the other module route groups. The simulated-card route is mapped only in
+Development and Testing; it accepts no card details and does not contact a
+processor.
 
 Administrators can retrieve both persisted verification-level limit rules and update one level independently. Updates validate nonnegative EGP values to two decimal places, `MinPayment <= MaxPayment`, and `DailyLimit >= MinPayment`; the service checks the trusted actor against the persisted Admin role and writes an audit entry in the same transaction. The existing defaults remain 5 EGP minimum, 10,000 EGP maximum, 5,000 EGP Basic daily, and 30,000 EGP Verified daily. Subsequent `ValidatePaymentAsync` calls read the changed database values.
 
@@ -97,25 +102,25 @@ The mapping refers to [the project requirements](./requirements.md).
 | US-05 / FR-4 | Supports simulated card and agent-cash top-ups with ledger and audit records. |
 | US-06 / FR-5 | Records balance movements in the ledger and calculates balances from those entries. |
 | US-07 / FR-12 | Holds funds, releases after confirmed failure, captures after confirmed success, and leaves Unknown outcomes unchanged. |
-| US-08, US-09 / FR-27 | Records refund requests for completed payments; credits only on authorized approval. Current refund amount is the full payment. |
+| US-08, US-09 / FR-27 | Customer/staff can list requests and retrieve details; staff approval refunds the full completed payment, while rejection records an atomic decision without money movement. |
 | US-10, US-11 / FR-25; NFR-05 | Persists actor, time, action, reason, entity and relevant old/new details for financial and administrative operations, atomically with the operation. |
 | US-45 / FR-18 | Reads configured single-payment and daily limits. The existing requirements specify a 5–10,000 EGP single-payment range, a 5,000 EGP Basic daily limit, and a 30,000 EGP Verified daily limit. |
 | US-47 / FR-21 | Supports reasoned account block/unblock and prevents wallet spending while an applicable block is active. |
 | NFR-01 / NFR-10 | Uses database concurrency controls, duplicate-operation checks, non-negative-balance validation, and decimal arithmetic. |
 
-US-46 / FR-19 automated payment-velocity blocking belongs to the separate Fraud Checks boundary and is not implemented here. Payment Processing must integrate the limit/account checks at its payment boundary; authentication integration is also required before exposing these operations over HTTP.
+US-46 / FR-19 automated payment-velocity blocking belongs to the separate Fraud Checks boundary and is not implemented here. Payment Processing integrates the limit/account checks at its payment boundary.
 
 ## Existing schema and migration
 
 The module reuses `User`, `Customer`, `Account`, `AccountBlock`, `Wallet`, `LedgerEntry`, `FundsHold`, `TopUp`, `Payment`, `RefundRequest`, `LimitRule`, and `AuditLogEntry` from [`Entities.cs`](../src/PayLink.Api/Data/Entities.cs) and [`PayLinkDbContext`](../src/PayLink.Api/Data/PayLinkDbContext.cs). No additional database context or schema change was made for the final currency correction.
 
-The existing [migration](../src/PayLink.Api/Migrations/20261208213040_AccountsAndWalletRegistrationAndLimits.cs) adds nullable `Customers.RegistrationOperationId` with a filtered unique index and inserts Basic/Verified limit rules. The [model snapshot](../src/PayLink.Api/Migrations/PayLinkDbContextModelSnapshot.cs) contains the corresponding registration-operation index and limit-rule metadata. The current model relies on the existing wallet row-version column; no separate migration was added for this documentation/final-verification task.
+The [migration](../src/PayLink.Api/Migrations/20261208213040_AccountsAndWalletRegistrationAndLimits.cs) adds nullable `Customers.RegistrationOperationId` with a filtered unique index and inserts Basic/Verified limit rules. The current change adds migrations for inquiry provider reference/expiry, refund decision actor, and unique filtered customer mobile/email identifiers. The identity-index migration checks for duplicate existing values and deliberately stops before index creation if cleanup is required. Review migration order and resolve any duplicate identity rows before deployment. The model snapshot includes these new properties and indexes. The existing wallet row-version column remains unchanged.
 
 ## HTTP authorization boundary
 
-The module Presentation mappings apply endpoint authorization metadata and derive actor identity from authenticated claims; privileged service operations also validate the persisted user role. However, the application currently has no configured production authentication scheme or authorization middleware, and [`Program.cs`](../src/PayLink.Api/Program.cs) does not map `MapAccountsAndWalletEndpoints`. Therefore, none of these mappings is available through the production host. Do not register them until the team integrates a trusted identity provider and middleware. The isolated test host uses test-only authentication and does not establish production authentication.
+The production host configures JWT bearer authentication, authorization middleware, and `MapAccountsAndWalletEndpoints`. Route policies restrict customer, agent, and staff operations, and services verify actor identity and persisted permissions. Customer profile contact fields are returned only to the customer and authorized staff. Customer/audit/refund listing and detail routes are paginated where appropriate; audit before/after snapshots are not returned, and sensitive values in reasons are redacted.
 
-The implemented service-to-HTTP mappings, permissions, production registration contract, and remaining team dependencies are documented in [`person1-api.md`](./person1-api.md). The machine-readable OpenAPI contract is [`person1-openapi.proposed.yaml`](./person1-openapi.proposed.yaml); its operation metadata is compared to the isolated Testing-host OpenAPI output, not to a production document. The Strategy Pattern explanation and source-history review are in [`person1-strategy-pattern.md`](./person1-strategy-pattern.md).
+The complete current service-to-HTTP mappings and permissions are documented in the [production endpoint inventory](./api-endpoint-inventory.md). The generated Development OpenAPI document is served by the actual production application host at `/openapi/v1.json`; the older [`person1-openapi.proposed.yaml`](./person1-openapi.proposed.yaml) is a historical proposal, not the current contract. The Strategy Pattern explanation and source-history review are in [`person1-strategy-pattern.md`](./person1-strategy-pattern.md).
 
 ## Testing and coverage
 
@@ -164,17 +169,22 @@ The earlier Task 4 independent execution reported by the project owner used real
 
 Overall instrumented application branch coverage was **55.53%**. Both assigned module domains exceed the 70% line-coverage target. These module-specific measurements do **not** establish project-wide domain coverage compliance.
 
-The shared GitHub Actions workflow does not currently configure `PAYLINK_TEST_SQLSERVER`; integration-test execution in shared CI is not guaranteed. CI does not currently collect coverage or enforce the domain threshold.
+The checked-in CI workflow now supplies an isolated SQL Server connection to
+both test projects and verifies that the required SQL TRX results contain
+executed tests with no skips or failures. CI merges both domain coverage
+reports and enforces the 70% line threshold. This workflow edit has not yet
+been run by GitHub Actions.
 
 Historical results retained for context: the earlier AccountsAndWallet run recorded 41 total, 38 passed, 0 failed and 3 skipped. Its Cobertura snapshot reported 24.63% overall instrumented `PayLink.Api` line coverage (1,215/4,933), 79.10% AccountsAndWallet module line coverage (848/1,072), and 71.43% Domain line coverage (10/14). A later pre-Task-4 full solution run recorded 89 total, 84 passed, 0 failed and 5 skipped (three AccountsAndWallet and two Fees and Commissions SQL Server tests). These historical results are superseded by the final Task 4 results above.
 
 ## Known limitations and integration blockers
 
-- Financial and administrative HTTP mappings are not registered in the production host until authentication/authorization is integrated.
-- Registration idempotency does not guarantee unique customer identity; the existing schema has no unique email/phone identity.
+- Accounts, customer administration, audit, and refund management HTTP routes are registered in the production host and protected by JWT role/ownership policies.
+- Customer email and mobile identifiers are normalized and backed by unique filtered database indexes. The identifier migration stops with explicit SQL errors if existing rows contain duplicates; resolve those records before applying it.
 - Refunds are full-payment only; partial refunds are unsupported.
 - US-46 automated velocity checks and temporary blocking require the separate Fraud Checks integration.
-- Shared CI does not configure the SQL Server test connection, so SQL tests may be skipped there. The project owner subsequently reported running both suites with SQL Server configured and all seven new Person 1 SQL integration tests passing.
+- Earlier assistant-run skips and project-owner-reported SQL-enabled passes
+  below remain historical evidence, not current CI results.
 - Daily limits use the calendar-day interval derived from `AtUtc` (defaulting to UTC now); the requirements do not specify a different timezone.
 
 ## Assistant-run verification without SQL Server (11-12-2026)

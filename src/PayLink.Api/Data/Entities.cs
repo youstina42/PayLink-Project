@@ -136,10 +136,12 @@ public class BillInquiry
     public Guid ServiceId { get; set; }
     public Guid CustomerId { get; set; }
     public string FieldValues { get; set; } = "{}";
+    public string? ProviderReference { get; set; }
     public decimal AmountDue { get; set; }
     public decimal Fee { get; set; }
     public decimal Total { get; set; }
     public DateTime CreatedAt { get; set; }
+    public DateTime ExpiresAtUtc { get; set; }
 }
 
 // 14. BATCH_FILES
@@ -281,6 +283,7 @@ public class RefundRequest
     public Guid PaymentId { get; set; }
     public Guid RequestedBy { get; set; }
     public Guid? ApprovedBy { get; set; }
+    public Guid? DecidedBy { get; set; }
     public string Status { get; set; } = string.Empty;
     public string Reason { get; set; } = string.Empty;
     public DateTime? DecidedAt { get; set; }
@@ -389,6 +392,7 @@ public class ReconciliationReport
     public Guid SettlementFileId { get; set; }
     public DateOnly ReportDate { get; set; }
     public bool NoDifferences { get; set; }
+    public bool IsProcessed { get; set; }
     public int TotalSettlementRows { get; set; }
     public int MatchedCount { get; set; }
     public int ResolvedUnknownCount { get; set; }

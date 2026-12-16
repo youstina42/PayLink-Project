@@ -138,7 +138,9 @@ public sealed record CustomerInformationApiResponse(
     string Name,
     string VerificationLevel,
     bool IsBlocked,
-    DateTimeOffset RegisteredAt);
+    DateTimeOffset RegisteredAt,
+    string? MobileNumber,
+    string? EmailAddress);
 
 /// <summary>Account block state returned after an administrative action.</summary>
 public sealed record AccountStatusApiResponse(
@@ -174,6 +176,7 @@ public sealed record RefundApiResponse(
     string Status,
     Guid RequestedBy,
     Guid? ApprovedBy,
+    Guid? DecidedBy,
     DateTimeOffset? DecidedAt,
     string Reason);
 
@@ -207,3 +210,35 @@ public sealed record PaymentLimitRuleApiResponse(
     decimal MinPayment,
     decimal MaxPayment,
     decimal DailyLimit);
+
+/// <summary>Paginated customer directory returned to authorized staff.</summary>
+public sealed record CustomerListPageApiResponse(
+    int Page,
+    int PageSize,
+    int TotalCount,
+    IReadOnlyList<CustomerInformationApiResponse> Items);
+
+/// <summary>Paginated refund request result.</summary>
+public sealed record RefundRequestPageApiResponse(
+    int Page,
+    int PageSize,
+    int TotalCount,
+    IReadOnlyList<RefundApiResponse> Items);
+
+/// <summary>Redacted administrative audit event.</summary>
+public sealed record AuditLogApiResponse(
+    Guid Id,
+    Guid ActorUserId,
+    string ActorName,
+    DateTimeOffset At,
+    string Action,
+    string EntityType,
+    Guid EntityId,
+    string Reason);
+
+/// <summary>Paginated audit log search result.</summary>
+public sealed record AuditLogPageApiResponse(
+    int Page,
+    int PageSize,
+    int TotalCount,
+    IReadOnlyList<AuditLogApiResponse> Items);

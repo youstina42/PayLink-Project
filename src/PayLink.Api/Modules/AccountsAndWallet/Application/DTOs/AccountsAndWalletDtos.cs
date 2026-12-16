@@ -33,7 +33,15 @@ public sealed record CustomerInformationDto(
     string Name,
     VerificationLevel VerificationLevel,
     bool IsBlocked,
-    DateTime RegisteredAt);
+    DateTime RegisteredAt,
+    string? MobileNumber,
+    string? EmailAddress);
+
+public sealed record CustomerListPageDto(
+    int Page,
+    int PageSize,
+    int TotalCount,
+    IReadOnlyList<CustomerInformationDto> Items);
 
 public sealed record UpgradeVerificationRequest(
     Guid CustomerId,
@@ -126,6 +134,11 @@ public sealed record ApproveRefundCommand(
     Guid ApproverUserId,
     string Reason);
 
+public sealed record RejectRefundCommand(
+    Guid RefundRequestId,
+    Guid RejectorUserId,
+    string Reason);
+
 public sealed record RefundRequestDto(
     Guid RefundRequestId,
     Guid PaymentId,
@@ -133,8 +146,15 @@ public sealed record RefundRequestDto(
     RefundStatus Status,
     Guid RequestedBy,
     Guid? ApprovedBy,
+    Guid? DecidedBy,
     DateTime? DecidedAt,
     string Reason);
+
+public sealed record RefundRequestPageDto(
+    int Page,
+    int PageSize,
+    int TotalCount,
+    IReadOnlyList<RefundRequestDto> Items);
 
 public sealed record AuditLogDto(
     Guid Id,
@@ -146,6 +166,22 @@ public sealed record AuditLogDto(
     string Reason,
     string? OldValue,
     string? NewValue);
+
+public sealed record AuditLogListItemDto(
+    Guid Id,
+    Guid ActorUserId,
+    string ActorName,
+    DateTime At,
+    string Action,
+    string EntityType,
+    Guid EntityId,
+    string Reason);
+
+public sealed record AuditLogPageDto(
+    int Page,
+    int PageSize,
+    int TotalCount,
+    IReadOnlyList<AuditLogListItemDto> Items);
 
 public sealed record PaymentLimitCheckRequest(
     Guid CustomerId,

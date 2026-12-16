@@ -199,6 +199,59 @@ public sealed class Batch3ReconciliationRegressionTests
     }
 
     [Fact]
+    public async Task Duplicate_import_resumes_when_processing_failed_after_initial_report_was_saved()
+    {
+        await using var env = await ReconciliationEnv.CreateAsync(initialBalance: 500m);
+        var payment = await env.CreatePaymentAsync(
+            new StubBillerAdapter(
+                "electroco",
+                result: BillerDispatchResult.Unknown("TIMEOUT", "Biller timed out.")),
+            new CreatePaymentRequest(
+                env.CustomerId,
+                env.ServiceId,
+                100m,
+                "recon-recovery-1"));
+
+        Assert.Equal(PaymentStates.Unknown, payment.Payment.State);
+        var fileDate = DateOnly.FromDateTime(env.Clock.GetUtcNow().UtcDateTime);
+        var csv = $"Reference,Amount,Status\n{payment.Payment.Reference},100.00,PAID\n";
+        var adapter = new FailOnceStatusQueryAdapter(
+            "electroco",
+            BillerDispatchResult.Succeeded("PROV-RECOVERY-1", "Confirmed by provider"));
+
+        await Assert.ThrowsAsync<IOException>(
+            () => env.ImportWithAdapterAsync(fileDate, csv, adapter));
+
+        await using (var afterFailure = env.NewContext())
+        {
+            Assert.Single(await afterFailure.SettlementFiles.ToListAsync());
+            var report = Assert.Single(await afterFailure.ReconciliationReports.ToListAsync());
+            Assert.Equal(0, report.MatchedCount);
+            Assert.False(report.NoDifferences);
+        }
+
+        var resumed = await env.ImportWithAdapterAsync(fileDate, csv, adapter);
+
+        Assert.True(resumed.ReconciliationProcessed);
+        Assert.Equal(1, resumed.MatchedRecords);
+        Assert.Equal(0, resumed.DifferenceCount);
+
+        await using var verify = env.NewContext();
+        Assert.Single(await verify.SettlementFiles.ToListAsync());
+        var completedReport = Assert.Single(await verify.ReconciliationReports.ToListAsync());
+        Assert.Equal(1, completedReport.MatchedCount);
+        Assert.True(completedReport.NoDifferences);
+        Assert.True(completedReport.IsProcessed);
+        Assert.Equal(
+            PaymentStates.Completed,
+            (await verify.Payments.SingleAsync(item => item.Id == payment.Payment.PaymentId)).State);
+        Assert.Equal(
+            1,
+            await verify.LedgerEntries.CountAsync(
+                item => item.PaymentId == payment.Payment.PaymentId && item.Type == "CAPTURE"));
+    }
+
+    [Fact]
     public async Task Reconciliation_resolves_unknown_payment_as_completed_capturing_hold_crediting_commission_and_notifying_once()
     {
         await using var env = await ReconciliationEnv.CreateAsync(initialBalance: 500m);
@@ -963,6 +1016,23 @@ public sealed class Batch3ReconciliationRegressionTests
             return await recon.ImportAsync(BillerId, fileDate, stream, claimAuthoritativeFinal, actorUserId);
         }
 
+        public async Task<ImportSettlementResult> ImportWithAdapterAsync(
+            DateOnly fileDate,
+            string csv,
+            PaymentAdapterInterface adapter)
+        {
+            await using var sp = BuildProvider(adapter);
+            await using var scope = sp.CreateAsyncScope();
+            var recon = scope.ServiceProvider.GetRequiredService<IReconciliationService>();
+            await using var stream = new MemoryStream(Encoding.UTF8.GetBytes(csv));
+            return await recon.ImportAsync(
+                BillerId,
+                fileDate,
+                stream,
+                isAuthoritativeFinal: false,
+                actorUserId: SupportId);
+        }
+
         public async Task<ReconciliationReportResponse?> GetReportAsync(Guid reportId)
         {
             await using var db = NewContext();
@@ -1041,6 +1111,33 @@ public sealed class Batch3ReconciliationRegressionTests
             Task.FromResult(queryStatusResult ?? BillerDispatchResult.Unknown(
                 "STATUS_QUERY_NOT_CONFIGURED",
                 "The test provider has no independently confirmed status."));
+    }
+
+    private sealed class FailOnceStatusQueryAdapter(
+        string adapterKey,
+        BillerDispatchResult queryStatusResult) : PaymentAdapterInterface
+    {
+        private int _queryCount;
+
+        public bool CanHandle(string candidate) =>
+            string.Equals(candidate, adapterKey, StringComparison.OrdinalIgnoreCase);
+
+        public Task<BillerDispatchResult> SendAsync(
+            BillerDispatchRequest request,
+            CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException("The settlement test does not dispatch new payments.");
+
+        public Task<BillerDispatchResult> QueryStatusAsync(
+            BillerDispatchRequest request,
+            CancellationToken cancellationToken = default)
+        {
+            if (Interlocked.Increment(ref _queryCount) == 1)
+            {
+                throw new IOException("Simulated interruption during provider status query.");
+            }
+
+            return Task.FromResult(queryStatusResult);
+        }
     }
 
     private sealed class DelegateFileSource(Func<Biller, DateOnly, Task<SettlementFileFetchResult>> handler) : ISettlementFileSource

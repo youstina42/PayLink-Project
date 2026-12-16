@@ -14,16 +14,19 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
 using PayLink.Api.Data;
+using PayLink.Api.Modules.AccountsAndWallet.Presentation;
 using PayLink.Api.Modules.Authentication.Application;
 using PayLink.Api.Modules.BillerCatalog.Application.DTOs;
 using PayLink.Api.Modules.BillerIntegration.Infrastructure.Adapters;
 using PayLink.Api.Modules.FeesAndCommissions.Application.Configuration;
 using PayLink.Api.Modules.FeesAndCommissions.Application.Services;
 using PayLink.Api.Modules.FeesAndCommissions.Domain;
+using PayLink.Api.Modules.FeesAndCommissions.Presentation;
 using PayLink.Api.Modules.Notifications.Application.Interfaces;
 using PayLink.Api.Modules.Notifications.Infrastructure.Background;
 using PayLink.Api.Modules.Payments.Infrastructure.Background;
 using PayLink.Api.Modules.Payments.Infrastructure.Billers;
+using PayLink.Api.Modules.Payments.Presentation;
 using PaymentBillerAdapterInterface = PayLink.Api.Modules.Payments.Application.Interfaces.IBillerAdapter;
 
 namespace PayLink.Tests;
@@ -74,6 +77,31 @@ public sealed class ProductionHostIntegrationTests
             new { type = "Fixed", value = 7.50m, minimumFee = 0m, tiers = "[]", reason = "Approved tariff adjustment" });
         Assert.Equal(HttpStatusCode.OK, adminUpdate.StatusCode);
 
+        var ruleList = await adminClient.GetFromJsonAsync<FeeRuleApiResponse[]>("/api/admin/fees/rules");
+        Assert.NotNull(ruleList);
+        Assert.Contains(ruleList!, rule => rule.FeeRuleId == feeRuleId);
+        var ruleDetails = await adminClient.GetFromJsonAsync<FeeRuleApiResponse>(
+            $"/api/admin/fees/rules/{feeRuleId}");
+        Assert.NotNull(ruleDetails);
+        Assert.Equal(feeRuleId, ruleDetails!.FeeRuleId);
+
+        var unconfiguredServiceId = await host.SeedActiveServiceWithoutFeeAsync();
+        var createdRuleResponse = await adminClient.PostAsJsonAsync(
+            "/api/admin/fees/rules",
+            new
+            {
+                serviceId = unconfiguredServiceId,
+                type = "Fixed",
+                value = 2.25m,
+                minimumFee = 0m,
+                tiers = "[]",
+                reason = "Initial active tariff"
+            });
+        Assert.Equal(HttpStatusCode.Created, createdRuleResponse.StatusCode);
+        var createdRule = await createdRuleResponse.Content.ReadFromJsonAsync<FeeRuleApiResponse>();
+        Assert.NotNull(createdRule);
+        Assert.Equal(unconfiguredServiceId, createdRule!.ServiceId);
+
         var updatedQuote = await customerClient.PostAsJsonAsync(
             "/api/fees/quotes",
             new { serviceId, paymentAmount = 100.00m });
@@ -82,6 +110,100 @@ public sealed class ProductionHostIntegrationTests
         Assert.Equal(7.50m, updatedDoc.RootElement.GetProperty("fee").GetDecimal());
 
         Assert.NotEqual(Guid.Empty, billerId);
+    }
+
+    [Fact]
+    public async Task Production_host_exposes_utc_daily_totals_and_sql_aggregated_financial_values()
+    {
+        await using var host = await ProductionTestHost.StartAsync();
+        using var openApiResponse = await host.Client.GetAsync("/openapi/v1.json");
+        Assert.Equal(HttpStatusCode.OK, openApiResponse.StatusCode);
+        using (var openApi = JsonDocument.Parse(await openApiResponse.Content.ReadAsStringAsync()))
+        {
+            var root = openApi.RootElement;
+            var paths = root.GetProperty("paths");
+            Assert.True(paths.TryGetProperty("/api/payments/inquiries", out _));
+            Assert.True(paths.TryGetProperty("/api/payments", out _));
+            Assert.True(paths.TryGetProperty("/api/admin/reports/daily-totals", out _));
+            Assert.Equal(
+                "http",
+                root.GetProperty("components").GetProperty("securitySchemes")
+                    .GetProperty("Bearer").GetProperty("type").GetString());
+            Assert.True(paths.GetProperty("/api/payments").GetProperty("get")
+                .TryGetProperty("security", out _));
+            Assert.False(paths.GetProperty("/api/auth/token").GetProperty("post")
+                .TryGetProperty("security", out _));
+        }
+
+        var adminId = await host.SeedUserAsync("Report Admin", "Admin", "AdminPass123!");
+        var (serviceId, billerCode, billerName, reportCustomerId) = await host.SeedReportDataAsync();
+        await host.SeedAuditLogAsync(
+            adminId,
+            reportCustomerId,
+            "Investigating email=private@example.com password=secret-value");
+
+        var adminToken = await host.AuthenticateAsync(adminId, "AdminPass123!");
+        using var adminClient = host.CreateAuthenticatedClient(adminToken);
+        var customers = await adminClient.GetFromJsonAsync<CustomerListPageApiResponse>(
+            "/api/admin/customers?page=1&pageSize=10&search=Report");
+        Assert.NotNull(customers);
+        Assert.Equal(1, customers!.TotalCount);
+        Assert.Equal("+12025550129", Assert.Single(customers.Items).MobileNumber);
+
+        var auditLogs = await adminClient.GetFromJsonAsync<AuditLogPageApiResponse>(
+            "/api/admin/audit-logs?page=1&pageSize=10&action=CustomerProfileReviewed");
+        Assert.NotNull(auditLogs);
+        var auditReason = Assert.Single(auditLogs!.Items).Reason;
+        Assert.DoesNotContain("private@example.com", auditReason, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("secret-value", auditReason, StringComparison.OrdinalIgnoreCase);
+
+        var paymentHistory = await adminClient.GetFromJsonAsync<PaymentHistoryPageApiResponse>("/api/payments");
+        Assert.NotNull(paymentHistory);
+        Assert.Equal(3, paymentHistory!.TotalCount);
+        var byReference = await adminClient.GetAsync("/api/payments/by-reference/REPORT-OK-1");
+        Assert.Equal(HttpStatusCode.OK, byReference.StatusCode);
+        using var byReferenceDocument = JsonDocument.Parse(await byReference.Content.ReadAsStringAsync());
+        var paymentId = byReferenceDocument.RootElement.GetProperty("paymentId").GetGuid();
+        var details = await adminClient.GetAsync($"/api/payments/{paymentId}");
+        Assert.Equal(HttpStatusCode.OK, details.StatusCode);
+        using var detailsDocument = JsonDocument.Parse(await details.Content.ReadAsStringAsync());
+        Assert.Single(detailsDocument.RootElement.GetProperty("ledger").EnumerateArray());
+        var otherCustomerId = await host.SeedUserAsync(
+            "Unrelated Customer",
+            "Customer",
+            "OtherCustomer123!");
+        await host.SeedCustomerProfileAsync(otherCustomerId);
+        var otherCustomerToken = await host.AuthenticateAsync(otherCustomerId, "OtherCustomer123!");
+        using var otherCustomerClient = host.CreateAuthenticatedClient(otherCustomerToken);
+        Assert.Equal(
+            HttpStatusCode.Forbidden,
+            (await otherCustomerClient.GetAsync($"/api/payments/{paymentId}")).StatusCode);
+
+        var response = await adminClient.GetAsync("/api/admin/reports/daily-totals?date=2026-03-16");
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        var report = document.RootElement;
+        Assert.Equal(3, report.GetProperty("totalPayments").GetInt32());
+        Assert.Equal(2, report.GetProperty("successfulPayments").GetInt32());
+        Assert.Equal(1, report.GetProperty("failedPayments").GetInt32());
+        Assert.Equal(2.00m, report.GetProperty("totalEarnedServiceFees").GetDecimal());
+        Assert.Equal(0m, report.GetProperty("totalCommissionsPaid").GetDecimal());
+        var failure = Assert.Single(report.GetProperty("failuresByBiller").EnumerateArray());
+        Assert.Equal(billerCode, failure.GetProperty("billerCode").GetString());
+        Assert.Equal(billerName, failure.GetProperty("billerName").GetString());
+        Assert.Equal(1, failure.GetProperty("count").GetInt32());
+
+        var emptyDate = await adminClient.GetAsync("/api/admin/reports/daily-totals?date=2026-03-17");
+        Assert.Equal(HttpStatusCode.OK, emptyDate.StatusCode);
+        using var emptyDocument = JsonDocument.Parse(await emptyDate.Content.ReadAsStringAsync());
+        Assert.Equal(0, emptyDocument.RootElement.GetProperty("totalPayments").GetInt32());
+        Assert.Equal(0m, emptyDocument.RootElement.GetProperty("totalEarnedServiceFees").GetDecimal());
+        Assert.Equal(
+            0.80m,
+            emptyDocument.RootElement.GetProperty("totalCommissionsPaid").GetDecimal());
+        Assert.Equal(HttpStatusCode.BadRequest,
+            (await adminClient.GetAsync("/api/admin/reports/daily-totals?date=16-03-2026")).StatusCode);
     }
 
     [Fact]
@@ -455,6 +577,196 @@ public sealed class ProductionHostIntegrationTests
 
             await db.SaveChangesAsync();
             return (billerId, serviceId, feeRuleId);
+        }
+
+        public async Task<Guid> SeedActiveServiceWithoutFeeAsync()
+        {
+            using var scope = _app.Services.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<PayLinkDbContext>();
+            var billerId = Guid.NewGuid();
+            var serviceId = Guid.NewGuid();
+            db.Billers.Add(new Biller
+            {
+                Id = billerId,
+                Code = $"NEW-{billerId:N}"[..16].ToUpperInvariant(),
+                Name = $"New Fee Test Biller {billerId:N}",
+                ServiceType = "Utility",
+                Protocol = "REST",
+                Status = "Active",
+                AdapterKey = "electroco"
+            });
+            db.BillerServices.Add(new BillerService
+            {
+                Id = serviceId,
+                BillerId = billerId,
+                Name = "Unconfigured test service",
+                MinAmount = 1m,
+                MaxAmount = 10000m,
+                Status = "Active"
+            });
+            await db.SaveChangesAsync();
+            return serviceId;
+        }
+
+        public async Task<(Guid ServiceId, string BillerCode, string BillerName, Guid CustomerId)> SeedReportDataAsync()
+        {
+            using var scope = _app.Services.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<PayLinkDbContext>();
+            var billerId = Guid.NewGuid();
+            var serviceId = Guid.NewGuid();
+            var agentId = Guid.NewGuid();
+            var customerId = Guid.NewGuid();
+            var reportDate = new DateTime(2026, 3, 16, 9, 0, 0, DateTimeKind.Utc);
+            var billerCode = $"RPT-{billerId:N}"[..16].ToUpperInvariant();
+            var billerName = $"Report Biller {billerId:N}";
+            var completedPaymentId = Guid.NewGuid();
+            var refundedPaymentId = Guid.NewGuid();
+
+            db.Users.AddRange(
+                new User
+                {
+                    Id = agentId,
+                    Name = "Report Agent",
+                    Role = "Agent",
+                    CreatedAt = reportDate
+                },
+                new User
+                {
+                    Id = customerId,
+                    Name = "Report Customer",
+                    Role = "Customer",
+                    CreatedAt = reportDate
+                });
+            db.Customers.Add(new Customer
+            {
+                UserId = customerId,
+                VerificationLevel = "Basic",
+                MobileNumber = "+12025550129",
+                EmailAddress = "report.customer@example.com",
+                RegisteredAt = reportDate
+            });
+            db.Accounts.Add(new Account
+            {
+                Id = Guid.NewGuid(),
+                CustomerId = customerId,
+                Status = "ACTIVE"
+            });
+            db.Billers.Add(new Biller
+            {
+                Id = billerId,
+                Code = billerCode,
+                Name = billerName,
+                ServiceType = "Utility",
+                Protocol = "REST",
+                Status = "Active",
+                AdapterKey = "electroco"
+            });
+            db.BillerServices.Add(new BillerService
+            {
+                Id = serviceId,
+                BillerId = billerId,
+                Name = "Report service",
+                MinAmount = 1m,
+                MaxAmount = 10000m,
+                Status = "Active"
+            });
+
+            Payment MakePayment(Guid id, string reference, string state, decimal fee) => new()
+            {
+                Id = id,
+                Reference = reference,
+                CustomerId = customerId,
+                AgentId = agentId,
+                ServiceId = serviceId,
+                Amount = 100m,
+                Fee = fee,
+                Total = 100m + fee,
+                CommissionAmount = 0.8m,
+                State = state,
+                CreatedAt = reportDate,
+                UpdatedAt = reportDate
+            };
+
+            db.Payments.AddRange(
+                MakePayment(completedPaymentId, "REPORT-OK-1", "Completed", 2m),
+                MakePayment(refundedPaymentId, "REPORT-REFUNDED", "Completed", 3m),
+                MakePayment(Guid.NewGuid(), "REPORT-FAILED", "Failed", 4m));
+
+            var walletId = Guid.NewGuid();
+            var commissionLedgerId = Guid.NewGuid();
+            db.Wallets.Add(new Wallet
+            {
+                Id = walletId,
+                OwnerUserId = agentId,
+                OwnerType = "AGENT",
+                Currency = "EGP"
+            });
+            db.LedgerEntries.AddRange(
+                new LedgerEntry
+                {
+                    Id = commissionLedgerId,
+                    WalletId = walletId,
+                    PaymentId = completedPaymentId,
+                    Type = "COMMISSION",
+                    Amount = 0.8m,
+                    Currency = "EGP",
+                    Reason = "Paid agent commission",
+                    CreatedAt = reportDate.AddDays(1)
+                },
+                new LedgerEntry
+                {
+                    Id = Guid.NewGuid(),
+                    WalletId = walletId,
+                    PaymentId = refundedPaymentId,
+                    Type = "REFUND",
+                    Amount = 103m,
+                    Currency = "EGP",
+                    Reason = "Full customer refund",
+                    CreatedAt = reportDate
+                });
+            db.AgentCommissions.Add(new AgentCommission
+            {
+                PaymentId = completedPaymentId,
+                AgentId = agentId,
+                LedgerEntryId = commissionLedgerId,
+                Amount = 0.8m,
+                CreatedAt = reportDate
+            });
+
+            await db.SaveChangesAsync();
+            return (serviceId, billerCode, billerName, customerId);
+        }
+
+        public async Task SeedAuditLogAsync(Guid adminId, Guid customerId, string reason)
+        {
+            using var scope = _app.Services.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<PayLinkDbContext>();
+            db.AuditLogEntries.Add(new AuditLogEntry
+            {
+                Id = Guid.NewGuid(),
+                ActorUserId = adminId,
+                ActorType = "USER",
+                Action = "CustomerProfileReviewed",
+                EntityType = "Customer",
+                EntityId = customerId,
+                Why = reason,
+                At = DateTime.UtcNow
+            });
+            await db.SaveChangesAsync();
+        }
+
+        public async Task SeedCustomerProfileAsync(Guid customerId)
+        {
+            using var scope = _app.Services.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<PayLinkDbContext>();
+            db.Customers.Add(new Customer
+            {
+                UserId = customerId,
+                VerificationLevel = "Basic",
+                MobileNumber = $"+1202555{customerId.ToString("N")[..7]}",
+                RegisteredAt = DateTime.UtcNow
+            });
+            await db.SaveChangesAsync();
         }
 
         public async Task<string> AuthenticateAsync(Guid userId, string password)

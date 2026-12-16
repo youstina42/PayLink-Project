@@ -63,6 +63,18 @@ public sealed class AccountsAndWalletService : IAccountsAndWalletService
                     throw new InvalidOperationException("The registration operation has already been used.");
                 }
 
+                if (await _repository.Query<Customer>()
+                    .AnyAsync(item => item.MobileNumber == mobileNumber, ct) ||
+                    emailAddress is not null &&
+                    await _repository.Query<Customer>().AnyAsync(
+                        item => item.EmailAddress != null &&
+                                item.EmailAddress.Trim().ToLower() == emailAddress,
+                        ct))
+                {
+                    throw new InvalidOperationException(
+                        "The email address or mobile number is already registered.");
+                }
+
                 var now = DateTime.UtcNow;
                 var user = new User
                 {
@@ -114,8 +126,14 @@ public sealed class AccountsAndWalletService : IAccountsAndWalletService
         catch (DbUpdateException exception) when (IsUniqueConstraintViolation(exception))
         {
             _repository.ClearTracking();
+            var operationAlreadyUsed = await _repository.Query<Customer>()
+                .AsNoTracking()
+                .AnyAsync(item => item.RegistrationOperationId == request.RegistrationOperationId, cancellationToken);
             throw new InvalidOperationException(
-                "The registration operation identifier has already been used.", exception);
+                operationAlreadyUsed
+                    ? "The registration operation identifier has already been used."
+                    : "The email address or mobile number is already registered.",
+                exception);
         }
     }
 
@@ -126,23 +144,37 @@ public sealed class AccountsAndWalletService : IAccountsAndWalletService
         var mobileNumber = NormalizeMobileNumber(request.MobileNumber, nameof(request.MobileNumber));
         await EnsureActorAsync(request.CustomerId, cancellationToken, CustomerRole);
 
-        await _repository.ExecuteInTransactionAsync(async ct =>
+        try
         {
-            var customer = await _repository.Query<Customer>()
-                .SingleOrDefaultAsync(item => item.UserId == request.CustomerId, ct)
-                ?? throw new InvalidOperationException("The customer does not exist.");
+            await _repository.ExecuteInTransactionAsync(async ct =>
+            {
+                var customer = await _repository.Query<Customer>()
+                    .SingleOrDefaultAsync(item => item.UserId == request.CustomerId, ct)
+                    ?? throw new InvalidOperationException("The customer does not exist.");
 
-            customer.MobileNumber = mobileNumber;
-            AddAudit(
-                request.CustomerId,
-                "CustomerMobileNumberUpdated",
-                "Customer",
-                customer.UserId,
-                "Customer mobile number updated",
-                null,
-                null);
-            return true;
-        }, cancellationToken);
+                if (await _repository.Query<Customer>()
+                    .AnyAsync(item => item.UserId != customer.UserId && item.MobileNumber == mobileNumber, ct))
+                {
+                    throw new InvalidOperationException("The mobile number is already registered.");
+                }
+
+                customer.MobileNumber = mobileNumber;
+                AddAudit(
+                    request.CustomerId,
+                    "CustomerMobileNumberUpdated",
+                    "Customer",
+                    customer.UserId,
+                    "Customer mobile number updated",
+                    null,
+                    null);
+                return true;
+            }, cancellationToken);
+        }
+        catch (DbUpdateException exception) when (IsUniqueConstraintViolation(exception))
+        {
+            _repository.ClearTracking();
+            throw new InvalidOperationException("The mobile number is already registered.", exception);
+        }
     }
 
     public async Task UpdateCustomerEmailAddressAsync(
@@ -152,23 +184,40 @@ public sealed class AccountsAndWalletService : IAccountsAndWalletService
         var emailAddress = NormalizeEmailAddress(request.EmailAddress);
         await EnsureActorAsync(request.CustomerId, cancellationToken, CustomerRole);
 
-        await _repository.ExecuteInTransactionAsync(async ct =>
+        try
         {
-            var customer = await _repository.Query<Customer>()
-                .SingleOrDefaultAsync(item => item.UserId == request.CustomerId, ct)
-                ?? throw new InvalidOperationException("The customer does not exist.");
+            await _repository.ExecuteInTransactionAsync(async ct =>
+            {
+                var customer = await _repository.Query<Customer>()
+                    .SingleOrDefaultAsync(item => item.UserId == request.CustomerId, ct)
+                    ?? throw new InvalidOperationException("The customer does not exist.");
 
-            customer.EmailAddress = emailAddress;
-            AddAudit(
-                request.CustomerId,
-                "CustomerEmailAddressUpdated",
-                "Customer",
-                customer.UserId,
-                "Customer email address updated",
-                null,
-                null);
-            return true;
-        }, cancellationToken);
+                if (emailAddress is not null &&
+                    await _repository.Query<Customer>()
+                        .AnyAsync(item => item.UserId != customer.UserId &&
+                                          item.EmailAddress != null &&
+                                          item.EmailAddress.Trim().ToLower() == emailAddress, ct))
+                {
+                    throw new InvalidOperationException("The email address is already registered.");
+                }
+
+                customer.EmailAddress = emailAddress;
+                AddAudit(
+                    request.CustomerId,
+                    "CustomerEmailAddressUpdated",
+                    "Customer",
+                    customer.UserId,
+                    "CustomerEmailAddressUpdated",
+                    null,
+                    null);
+                return true;
+            }, cancellationToken);
+        }
+        catch (DbUpdateException exception) when (IsUniqueConstraintViolation(exception))
+        {
+            _repository.ClearTracking();
+            throw new InvalidOperationException("The email address is already registered.", exception);
+        }
     }
 
     public async Task<CustomerInformationDto?> GetCustomerAsync(
@@ -200,7 +249,69 @@ public sealed class AccountsAndWalletService : IAccountsAndWalletService
             user.Name,
             ParseVerificationLevel(customer.VerificationLevel),
             await IsBlockedAsync(account, cancellationToken),
-            customer.RegisteredAt);
+            customer.RegisteredAt,
+            customer.MobileNumber,
+            customer.EmailAddress);
+    }
+
+    public async Task<CustomerListPageDto> GetCustomersAsync(
+        Guid actorUserId,
+        int page,
+        int pageSize,
+        string? search,
+        string? verificationLevel,
+        CancellationToken cancellationToken = default)
+    {
+        await EnsureActorAsync(actorUserId, cancellationToken, PrivilegedRoles);
+        ValidatePage(page, pageSize);
+        if (!string.IsNullOrWhiteSpace(verificationLevel) &&
+            !Enum.TryParse<VerificationLevel>(verificationLevel, true, out _))
+        {
+            throw new ArgumentException("Verification level must be Basic or Verified.", nameof(verificationLevel));
+        }
+
+        var query =
+            from customer in _repository.Query<Customer>().AsNoTracking()
+            join user in _repository.Query<User>().AsNoTracking() on customer.UserId equals user.Id
+            join account in _repository.Query<Account>().AsNoTracking() on customer.UserId equals account.CustomerId
+            select new { Customer = customer, User = user, Account = account };
+
+        if (!string.IsNullOrWhiteSpace(verificationLevel))
+        {
+            var level = verificationLevel.Trim();
+            query = query.Where(item => item.Customer.VerificationLevel == level);
+        }
+
+        if (!string.IsNullOrWhiteSpace(search))
+        {
+            var term = search.Trim();
+            query = query.Where(item =>
+                item.User.Name.Contains(term) ||
+                item.Customer.EmailAddress != null && item.Customer.EmailAddress.Contains(term) ||
+                item.Customer.MobileNumber != null && item.Customer.MobileNumber.Contains(term));
+        }
+
+        var totalCount = await query.CountAsync(cancellationToken);
+        var rows = await query
+            .OrderBy(item => item.User.Name)
+            .ThenBy(item => item.Customer.UserId)
+            .Skip((page - 1) * pageSize)
+            .Take(pageSize)
+            .ToListAsync(cancellationToken);
+        var items = new List<CustomerInformationDto>(rows.Count);
+        foreach (var row in rows)
+        {
+            items.Add(new CustomerInformationDto(
+                row.Customer.UserId,
+                row.User.Name,
+                ParseVerificationLevel(row.Customer.VerificationLevel),
+                await IsBlockedAsync(row.Account, cancellationToken),
+                row.Customer.RegisteredAt,
+                row.Customer.MobileNumber,
+                row.Customer.EmailAddress));
+        }
+
+        return new CustomerListPageDto(page, pageSize, totalCount, items);
     }
 
     public async Task<CustomerInformationDto> UpgradeVerificationAsync(
@@ -235,7 +346,9 @@ public sealed class AccountsAndWalletService : IAccountsAndWalletService
                 user.Name,
                 VerificationLevel.Verified,
                 await IsBlockedAsync(account, ct),
-                customer.RegisteredAt);
+                customer.RegisteredAt,
+                customer.MobileNumber,
+                customer.EmailAddress);
         }, cancellationToken);
     }
 
@@ -821,6 +934,216 @@ public sealed class AccountsAndWalletService : IAccountsAndWalletService
         }, cancellationToken);
     }
 
+    public async Task<RefundRequestDto> RejectRefundAsync(
+        RejectRefundCommand request,
+        CancellationToken cancellationToken = default)
+    {
+        var reason = RequiredText(request.Reason, nameof(request.Reason));
+        await EnsureActorAsync(request.RejectorUserId, cancellationToken, PrivilegedRoles);
+
+        var refundLookup = await _repository.Query<RefundRequest>()
+            .AsNoTracking()
+            .Where(item => item.Id == request.RefundRequestId)
+            .Select(item => new { item.PaymentId })
+            .SingleOrDefaultAsync(cancellationToken)
+            ?? throw new InvalidOperationException("The refund request does not exist.");
+        var customerId = await _repository.Query<Payment>()
+            .AsNoTracking()
+            .Where(item => item.Id == refundLookup.PaymentId)
+            .Select(item => item.CustomerId)
+            .SingleOrDefaultAsync(cancellationToken);
+        if (customerId == Guid.Empty)
+        {
+            throw new InvalidOperationException("The payment does not exist.");
+        }
+
+        var wallet = await GetCustomerWalletAsync(customerId, cancellationToken);
+        return await _repository.ExecuteInTransactionAsync(async ct =>
+        {
+            await _repository.LockWalletAsync(wallet.Id, ct);
+            var refund = await _repository.Query<RefundRequest>()
+                .SingleOrDefaultAsync(item => item.Id == request.RefundRequestId, ct)
+                ?? throw new InvalidOperationException("The refund request does not exist.");
+            var payment = await _repository.Query<Payment>()
+                .SingleOrDefaultAsync(item => item.Id == refund.PaymentId, ct)
+                ?? throw new InvalidOperationException("The payment does not exist.");
+
+            if (refund.Status != RefundStatus.Pending.ToString().ToUpperInvariant())
+            {
+                throw new InvalidOperationException("Only pending refund requests can be rejected.");
+            }
+
+            if (!string.Equals(payment.State, "Completed", StringComparison.Ordinal))
+            {
+                throw new InvalidOperationException("Only completed payments can have refund requests decided.");
+            }
+
+            var now = _timeProvider.GetUtcNow().UtcDateTime;
+            refund.Status = RefundStatus.Rejected.ToString().ToUpperInvariant();
+            refund.DecidedBy = request.RejectorUserId;
+            refund.DecidedAt = now;
+            AddAudit(
+                request.RejectorUserId,
+                "RefundRejected",
+                "RefundRequest",
+                refund.Id,
+                reason,
+                "PENDING",
+                JsonSerializer.Serialize(new { refund.Status, refund.DecidedBy, refund.DecidedAt }));
+            return ToRefundDto(refund, payment.Total);
+        }, cancellationToken);
+    }
+
+    public async Task<RefundRequestPageDto> GetCustomerRefundRequestsAsync(
+        Guid customerId,
+        Guid actorUserId,
+        int page,
+        int pageSize,
+        string? status,
+        CancellationToken cancellationToken = default)
+    {
+        await EnsureActorAsync(actorUserId, cancellationToken, CustomerRole);
+        if (customerId != actorUserId)
+        {
+            throw new UnauthorizedAccessException("Customers may view only their own refund requests.");
+        }
+
+        ValidatePage(page, pageSize);
+        var normalizedStatus = NormalizeRefundStatus(status);
+        var query =
+            from refund in _repository.Query<RefundRequest>().AsNoTracking()
+            join payment in _repository.Query<Payment>().AsNoTracking() on refund.PaymentId equals payment.Id
+            where payment.CustomerId == customerId
+            select new { Refund = refund, Payment = payment };
+        if (normalizedStatus is not null)
+        {
+            query = query.Where(item => item.Refund.Status == normalizedStatus);
+        }
+
+        var count = await query.CountAsync(cancellationToken);
+        var rows = await query
+            .OrderByDescending(item => item.Refund.DecidedAt ?? item.Payment.CreatedAt)
+            .ThenBy(item => item.Refund.Id)
+            .Skip((page - 1) * pageSize)
+            .Take(pageSize)
+            .Select(item => new
+            {
+                item.Refund.Id,
+                PaymentId = item.Payment.Id,
+                Amount = item.Payment.Total,
+                item.Refund.Status,
+                item.Refund.RequestedBy,
+                item.Refund.ApprovedBy,
+                item.Refund.DecidedBy,
+                item.Refund.DecidedAt,
+                item.Refund.Reason
+            })
+            .ToArrayAsync(cancellationToken);
+        var items = rows.Select(item => new RefundRequestDto(
+            item.Id,
+            item.PaymentId,
+            item.Amount,
+            Enum.Parse<RefundStatus>(item.Status, true),
+            item.RequestedBy,
+            item.ApprovedBy,
+            item.DecidedBy,
+            item.DecidedAt,
+            item.Reason)).ToArray();
+        return new RefundRequestPageDto(page, pageSize, count, items);
+    }
+
+    public async Task<RefundRequestPageDto> GetStaffRefundRequestsAsync(
+        Guid actorUserId,
+        int page,
+        int pageSize,
+        string? status,
+        CancellationToken cancellationToken = default)
+    {
+        await EnsureActorAsync(actorUserId, cancellationToken, PrivilegedRoles);
+        ValidatePage(page, pageSize);
+        var normalizedStatus = NormalizeRefundStatus(status);
+        var query =
+            from refund in _repository.Query<RefundRequest>().AsNoTracking()
+            join payment in _repository.Query<Payment>().AsNoTracking() on refund.PaymentId equals payment.Id
+            select new { Refund = refund, Payment = payment };
+        if (normalizedStatus is not null)
+        {
+            query = query.Where(item => item.Refund.Status == normalizedStatus);
+        }
+
+        var count = await query.CountAsync(cancellationToken);
+        var rows = await query
+            .OrderByDescending(item => item.Refund.DecidedAt ?? item.Payment.CreatedAt)
+            .ThenBy(item => item.Refund.Id)
+            .Skip((page - 1) * pageSize)
+            .Take(pageSize)
+            .Select(item => new
+            {
+                item.Refund.Id,
+                PaymentId = item.Payment.Id,
+                Amount = item.Payment.Total,
+                item.Refund.Status,
+                item.Refund.RequestedBy,
+                item.Refund.ApprovedBy,
+                item.Refund.DecidedBy,
+                item.Refund.DecidedAt,
+                item.Refund.Reason
+            })
+            .ToArrayAsync(cancellationToken);
+        var items = rows.Select(item => new RefundRequestDto(
+            item.Id,
+            item.PaymentId,
+            item.Amount,
+            Enum.Parse<RefundStatus>(item.Status, true),
+            item.RequestedBy,
+            item.ApprovedBy,
+            item.DecidedBy,
+            item.DecidedAt,
+            item.Reason)).ToArray();
+        return new RefundRequestPageDto(page, pageSize, count, items);
+    }
+
+    public async Task<RefundRequestDto?> GetRefundRequestAsync(
+        Guid refundRequestId,
+        Guid actorUserId,
+        CancellationToken cancellationToken = default)
+    {
+        await EnsureActorAsync(
+            actorUserId,
+            cancellationToken,
+            CustomerRole,
+            "Admin",
+            "Support",
+            "SupportEmployee");
+
+        var item = await (
+                from refund in _repository.Query<RefundRequest>().AsNoTracking()
+                join payment in _repository.Query<Payment>().AsNoTracking() on refund.PaymentId equals payment.Id
+                where refund.Id == refundRequestId
+                select new { Refund = refund, Payment = payment })
+            .SingleOrDefaultAsync(cancellationToken);
+        if (item is null)
+        {
+            return null;
+        }
+
+        if (!IsPrivilegedRole(_actorContext.Role) && item.Payment.CustomerId != actorUserId)
+        {
+            throw new UnauthorizedAccessException("The refund request is not available to this customer.");
+        }
+
+        return new RefundRequestDto(
+            item.Refund.Id,
+            item.Payment.Id,
+            item.Payment.Total,
+            Enum.Parse<RefundStatus>(item.Refund.Status, true),
+            item.Refund.RequestedBy,
+            item.Refund.ApprovedBy,
+            item.Refund.DecidedBy,
+            item.Refund.DecidedAt,
+            item.Refund.Reason);
+    }
+
     public async Task<IReadOnlyList<AuditLogDto>> GetAuditTrailAsync(
         Guid entityId,
         CancellationToken cancellationToken = default)
@@ -853,6 +1176,80 @@ public sealed class AccountsAndWalletService : IAccountsAndWalletService
                 item.Id, item.ActorUserId, item.At, item.Action, item.EntityType, item.EntityId,
                 item.Why, item.OldValue, item.NewValue))
             .ToArrayAsync(cancellationToken);
+    }
+
+    public async Task<AuditLogPageDto> GetAuditLogsAsync(
+        Guid actorUserId,
+        int page,
+        int pageSize,
+        Guid? filterActorId,
+        string? action,
+        string? entityType,
+        Guid? entityId,
+        DateTime? fromUtc,
+        DateTime? toUtc,
+        CancellationToken cancellationToken = default)
+    {
+        await EnsureActorAsync(actorUserId, cancellationToken, PrivilegedRoles);
+        ValidatePage(page, pageSize);
+        if (fromUtc is not null && toUtc is not null && fromUtc > toUtc)
+        {
+            throw new ArgumentException("The audit time range is invalid.");
+        }
+
+        var query =
+            from entry in _repository.Query<AuditLogEntry>().AsNoTracking()
+            join actor in _repository.Query<User>().AsNoTracking() on entry.ActorUserId equals actor.Id
+            select new { Entry = entry, Actor = actor };
+        if (filterActorId is { } actorFilter)
+        {
+            query = query.Where(item => item.Entry.ActorUserId == actorFilter);
+        }
+
+        if (!string.IsNullOrWhiteSpace(action))
+        {
+            var actionFilter = action.Trim();
+            query = query.Where(item => item.Entry.Action.Contains(actionFilter));
+        }
+
+        if (!string.IsNullOrWhiteSpace(entityType))
+        {
+            var entityTypeFilter = entityType.Trim();
+            query = query.Where(item => item.Entry.EntityType == entityTypeFilter);
+        }
+
+        if (entityId is { } affectedEntityId)
+        {
+            query = query.Where(item => item.Entry.EntityId == affectedEntityId);
+        }
+
+        if (fromUtc is { } from)
+        {
+            query = query.Where(item => item.Entry.At >= from);
+        }
+
+        if (toUtc is { } to)
+        {
+            query = query.Where(item => item.Entry.At <= to);
+        }
+
+        var totalCount = await query.CountAsync(cancellationToken);
+        var items = await query
+            .OrderByDescending(item => item.Entry.At)
+            .ThenBy(item => item.Entry.Id)
+            .Skip((page - 1) * pageSize)
+            .Take(pageSize)
+            .Select(item => new AuditLogListItemDto(
+                item.Entry.Id,
+                item.Entry.ActorUserId,
+                item.Actor.Name,
+                item.Entry.At,
+                item.Entry.Action,
+                item.Entry.EntityType,
+                item.Entry.EntityId,
+                item.Entry.Why))
+            .ToArrayAsync(cancellationToken);
+        return new AuditLogPageDto(page, pageSize, totalCount, items);
     }
 
     private async Task<WalletTransactionDto> MoveHeldFundsAsync(
@@ -1285,6 +1682,7 @@ public sealed class AccountsAndWalletService : IAccountsAndWalletService
             Enum.Parse<RefundStatus>(refund.Status, true),
             refund.RequestedBy,
             refund.ApprovedBy,
+            refund.DecidedBy,
             refund.DecidedAt,
             refund.Reason);
 
@@ -1339,6 +1737,30 @@ public sealed class AccountsAndWalletService : IAccountsAndWalletService
         return value.Trim();
     }
 
+    private static void ValidatePage(int page, int pageSize)
+    {
+        if (page < 1 || pageSize is < 1 or > 200)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(page),
+                "Page must be positive and page size must be between 1 and 200.");
+        }
+    }
+
+    private static string? NormalizeRefundStatus(string? status)
+    {
+        if (string.IsNullOrWhiteSpace(status))
+        {
+            return null;
+        }
+
+        return Enum.TryParse<RefundStatus>(status.Trim(), true, out var parsed) && Enum.IsDefined(parsed)
+            ? parsed.ToString().ToUpperInvariant()
+            : throw new ArgumentException(
+                "Refund status must be Pending, Approved, or Rejected.",
+                nameof(status));
+    }
+
     private static string NormalizeMobileNumber(string? mobileNumber, string parameterName)
     {
         if (string.IsNullOrWhiteSpace(mobileNumber))
@@ -1364,7 +1786,7 @@ public sealed class AccountsAndWalletService : IAccountsAndWalletService
             return null;
         }
 
-        var normalized = emailAddress.Trim();
+        var normalized = emailAddress.Trim().ToLowerInvariant();
         if (normalized.Length > 320 ||
             !new EmailAddressAttribute().IsValid(normalized))
         {

@@ -1,5 +1,7 @@
 using Microsoft.AspNetCore.Diagnostics;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.OpenApi.Models;
 using PayLink.Api.Data;
 using PayLink.Api.Modules.AccountsAndWallet.Application.Interfaces;
 using PayLink.Api.Modules.AccountsAndWallet.Application.Services;
@@ -33,12 +35,15 @@ using PayLink.Api.Modules.Payments.Application.Services.FraudChecks;
 using PayLink.Api.Modules.Payments.Infrastructure.Background;
 using PayLink.Api.Modules.Payments.Infrastructure.Billers;
 using PayLink.Api.Modules.Payments.Infrastructure.Security;
+using PayLink.Api.Modules.Payments.Presentation;
 using PayLink.Api.Modules.Reconciliation.Application.Configuration;
 using PayLink.Api.Modules.Reconciliation.Application.Interfaces;
 using PayLink.Api.Modules.Reconciliation.Application.Services;
 using PayLink.Api.Modules.Reconciliation.Infrastructure;
 using PayLink.Api.Modules.Reconciliation.Infrastructure.Background;
 using PayLink.Api.Modules.Reconciliation.Presentation;
+using PayLink.Api.Modules.Reports.Application;
+using PayLink.Api.Modules.Reports.Presentation;
 
 var app = Program.BuildApplication(args);
 
@@ -158,6 +163,8 @@ public partial class Program
         builder.Services.AddScoped<IPaymentRetryExecutor>(provider =>
             provider.GetRequiredService<PaymentExecutionPipeline>());
         builder.Services.AddScoped<IPaymentProcessingService, PaymentProcessingService>();
+        builder.Services.AddScoped<BillInquiryService>();
+        builder.Services.AddScoped<DailyTotalsReportService>();
         builder.Services.AddHostedService<PaymentRetryWorker>();
 
         builder.Services.AddSingleton(TimeProvider.System);
@@ -184,7 +191,41 @@ public partial class Program
             });
         });
 
-        builder.Services.AddOpenApi();
+        builder.Services.AddOpenApi(options =>
+        {
+            options.AddDocumentTransformer((document, _, _) =>
+            {
+                document.Components ??= new OpenApiComponents();
+                document.Components.SecuritySchemes["Bearer"] = new OpenApiSecurityScheme
+                {
+                    Type = SecuritySchemeType.Http,
+                    Scheme = "bearer",
+                    BearerFormat = "JWT",
+                    Description = "PayLink access token"
+                };
+                return Task.CompletedTask;
+            });
+            options.AddOperationTransformer((operation, context, _) =>
+            {
+                if (context.Description.ActionDescriptor.EndpointMetadata.OfType<IAuthorizeData>().Any())
+                {
+                    operation.Security ??= [];
+                    operation.Security.Add(new OpenApiSecurityRequirement
+                    {
+                        [new OpenApiSecurityScheme
+                        {
+                            Reference = new OpenApiReference
+                            {
+                                Type = ReferenceType.SecurityScheme,
+                                Id = "Bearer"
+                            }
+                        }] = Array.Empty<string>()
+                    });
+                }
+
+                return Task.CompletedTask;
+            });
+        });
         configureServices?.Invoke(builder.Services);
 
         var app = builder.Build();
@@ -254,9 +295,11 @@ public partial class Program
 
         app.MapNotificationsEndpoints();
         app.MapAuthenticationEndpoints();
+        app.MapPaymentEndpoints();
         app.MapReconciliationEndpoints();
         app.MapAccountsAndWalletEndpoints();
         app.MapFeesAndCommissionsEndpoints();
+        app.MapDailyTotalsReportEndpoints();
 
         app.MapBillerCatalogEndpoints();
         app.MapBillerIntegrationCallbacks();

@@ -89,7 +89,7 @@ public sealed class BillerIntegrationRegistrationTests
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
             ["DOTNET_ENVIRONMENT"] = "Production",
-            ["BillerIntegration:TopUpNet:CallbackSecret"] = "test-production-callback-secret",
+            ["BillerIntegration:TopUpNet:CallbackSecret"] = "test-production-callback-secret-32",
             ["BillerIntegration:ElectroCo:BaseUrl"] = "http://electroco.test",
             ["BillerIntegration:ElectroCo:SigningSecret"] = "local-electroco-v2-development-secret"
         }).Build();
@@ -143,4 +143,39 @@ public sealed class BillerIntegrationRegistrationTests
         Assert.Contains("Production requires a non-empty externally configured value", exception.Message);
         Assert.DoesNotContain("local-topupnet-mock-secret", exception.Message);
     }
+
+    [Theory]
+    [InlineData("short")]
+    [InlineData("1234567890123456789012345678901")]
+    public void Production_rejects_short_callback_hmac_secrets(string secret)
+    {
+        var configuration = CreateProductionConfiguration(secret);
+
+        var exception = Assert.Throws<InvalidOperationException>(() =>
+            new ServiceCollection().AddBillerIntegration(configuration));
+
+        Assert.Contains("at least 32 UTF-8 bytes", exception.Message);
+        Assert.DoesNotContain(secret, exception.Message);
+    }
+
+    [Fact]
+    public void Production_accepts_callback_hmac_secret_of_at_least_32_utf8_bytes()
+    {
+        const string callbackSecret = "b9f1d7f44d2145ccb9f1d7f44d2145cc";
+        var configuration = CreateProductionConfiguration(callbackSecret);
+
+        new ServiceCollection().AddBillerIntegration(configuration);
+    }
+
+    private static IConfiguration CreateProductionConfiguration(string callbackSecret) =>
+        new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["DOTNET_ENVIRONMENT"] = "Production",
+            ["BillerIntegration:TopUpNet:CallbackSecret"] = callbackSecret,
+            ["BillerIntegration:ElectroCo:BaseUrl"] = "https://electroco.test",
+            ["BillerIntegration:ElectroCo:SigningSecret"] = "production-test-electroco-signing-secret-32bytes",
+            ["BillerIntegration:AquaCo:BaseUrl"] = "https://aquaco.test",
+            ["BillerIntegration:TopUpNet:BaseUrl"] = "https://topupnet.test",
+            ["BillerIntegration:TopUpNet:CallbackUrl"] = "https://paylink.test/api/biller-callbacks/topupnet"
+        }).Build();
 }

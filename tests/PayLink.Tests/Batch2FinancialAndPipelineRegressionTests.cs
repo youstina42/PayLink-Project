@@ -165,7 +165,8 @@ public sealed class Batch2FinancialAndPipelineRegressionTests
                 AmountDue = 100m,
                 Fee = 2.50m,
                 Total = 102.50m,
-                CreatedAt = env.Clock.GetUtcNow().UtcDateTime
+                CreatedAt = env.Clock.GetUtcNow().UtcDateTime,
+                ExpiresAtUtc = env.Clock.GetUtcNow().AddMinutes(10).UtcDateTime
             });
             await setup.SaveChangesAsync();
         }

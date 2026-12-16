@@ -50,7 +50,8 @@ public sealed record ReconciliationReportResponse(
     Guid? BillerId = null,
     int RevisionNumber = 1,
     bool IsAuthoritativeFinal = false,
-    int ResolvedUnknownCount = 0);
+    int ResolvedUnknownCount = 0,
+    bool IsProcessed = true);
 
 public sealed record ReconciliationReportSummaryResponse(
     Guid Id,
@@ -67,7 +68,8 @@ public sealed record ReconciliationReportSummaryResponse(
     int ResolvedUnknownCount,
     int DifferenceCount,
     int OpenDifferenceCount,
-    bool NoDifferences);
+    bool NoDifferences,
+    bool IsProcessed = true);
 
 public sealed record PagedResult<T>(
     IReadOnlyList<T> Items,
@@ -84,7 +86,8 @@ public sealed record ImportSettlementResult(
     bool IsDuplicateReplay = false,
     int RevisionNumber = 1,
     int ResolvedUnknownCount = 0,
-    bool ReconciliationProcessed = true);
+    bool ReconciliationProcessed = true,
+    bool ProcessingComplete = true);
 
 public sealed record ResolveDifferenceRequest(
     string Reason,

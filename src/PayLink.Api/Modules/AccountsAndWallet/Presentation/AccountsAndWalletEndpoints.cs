@@ -1,5 +1,6 @@
 using System.Security.Claims;
 using System.ComponentModel.DataAnnotations;
+using System.Text.RegularExpressions;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -640,6 +641,256 @@ public static class AccountsAndWalletEndpoints
             .ProducesProblem(StatusCodes.Status409Conflict)
             .ProducesProblem(StatusCodes.Status500InternalServerError);
 
+        app.MapGet("/api/admin/customers",
+                async Task<IResult> (
+                    int? page,
+                    int? pageSize,
+                    string? search,
+                    string? verificationLevel,
+                    IAccountsAndWalletService service,
+                    HttpContext context,
+                    ILoggerFactory loggerFactory,
+                    CancellationToken cancellationToken) =>
+                {
+                    if (!TryGetActorId(context.User, out var actorId))
+                    {
+                        return AccountsAndWalletApiErrors.Unauthorized(context);
+                    }
+
+                    return await AccountsAndWalletApiErrors.ExecuteAsync(
+                        async () =>
+                        {
+                            var result = await service.GetCustomersAsync(
+                                actorId,
+                                page ?? 1,
+                                pageSize ?? 50,
+                                search,
+                                verificationLevel,
+                                cancellationToken);
+                            return new CustomerListPageApiResponse(
+                                result.Page,
+                                result.PageSize,
+                                result.TotalCount,
+                                result.Items.Select(ToResponse).ToArray());
+                        },
+                        TypedResults.Ok,
+                        context,
+                        loggerFactory.CreateLogger(nameof(AccountsAndWalletEndpoints)),
+                        cancellationToken);
+                })
+            .RequireAuthorization(policy => policy.RequireRole("Admin", "Support", "SupportEmployee"))
+            .WithName("GetAdministrativeCustomers")
+            .WithSummary("List customer profiles for authorized staff")
+            .WithDescription("Paged customer list; supports name, email, mobile-number, and verification-level filters. Contact fields are exposed only to the customer and authorized staff.")
+            .Produces<CustomerListPageApiResponse>()
+            .ProducesProblem(StatusCodes.Status400BadRequest)
+            .ProducesProblem(StatusCodes.Status401Unauthorized)
+            .ProducesProblem(StatusCodes.Status403Forbidden);
+
+        app.MapGet("/api/admin/audit-logs",
+                async Task<IResult> (
+                    int? page,
+                    int? pageSize,
+                    Guid? actorId,
+                    string? action,
+                    string? entityType,
+                    Guid? entityId,
+                    DateTimeOffset? fromUtc,
+                    DateTimeOffset? toUtc,
+                    IAccountsAndWalletService service,
+                    HttpContext context,
+                    ILoggerFactory loggerFactory,
+                    CancellationToken cancellationToken) =>
+                {
+                    if (!TryGetActorId(context.User, out var userId))
+                    {
+                        return AccountsAndWalletApiErrors.Unauthorized(context);
+                    }
+
+                    return await AccountsAndWalletApiErrors.ExecuteAsync(
+                        async () =>
+                        {
+                            var result = await service.GetAuditLogsAsync(
+                                userId,
+                                page ?? 1,
+                                pageSize ?? 50,
+                                actorId,
+                                action,
+                                entityType,
+                                entityId,
+                                fromUtc?.UtcDateTime,
+                                toUtc?.UtcDateTime,
+                                cancellationToken);
+                            return new AuditLogPageApiResponse(
+                                result.Page,
+                                result.PageSize,
+                                result.TotalCount,
+                                result.Items.Select(item => new AuditLogApiResponse(
+                                    item.Id,
+                                    item.ActorUserId,
+                                    item.ActorName,
+                                    ToDateTimeOffset(item.At),
+                                    item.Action,
+                                    item.EntityType,
+                                    item.EntityId,
+                                    RedactAuditReason(item.Reason))).ToArray());
+                        },
+                        TypedResults.Ok,
+                        context,
+                        loggerFactory.CreateLogger(nameof(AccountsAndWalletEndpoints)),
+                        cancellationToken);
+                })
+            .RequireAuthorization(policy => policy.RequireRole("Admin", "Support", "SupportEmployee"))
+            .WithName("GetAdministrativeAuditLogs")
+            .WithSummary("Search paginated audit records without exposing before/after payloads")
+            .WithDescription("Returns actor, timestamp, action, reason, and affected entity. Sensitive old/new snapshots are intentionally omitted and reason text is redacted.")
+            .Produces<AuditLogPageApiResponse>()
+            .ProducesProblem(StatusCodes.Status400BadRequest)
+            .ProducesProblem(StatusCodes.Status401Unauthorized)
+            .ProducesProblem(StatusCodes.Status403Forbidden);
+
+        app.MapGet("/api/accounts/customers/{customerId:guid}/refund-requests",
+                async Task<IResult> (
+                    Guid customerId,
+                    int? page,
+                    int? pageSize,
+                    string? status,
+                    IAccountsAndWalletService service,
+                    HttpContext context,
+                    ILoggerFactory loggerFactory,
+                    CancellationToken cancellationToken) =>
+                {
+                    if (!TryGetActorId(context.User, out var actorId))
+                    {
+                        return AccountsAndWalletApiErrors.Unauthorized(context);
+                    }
+
+                    return await AccountsAndWalletApiErrors.ExecuteAsync(
+                        async () => ToResponse(await service.GetCustomerRefundRequestsAsync(
+                            customerId,
+                            actorId,
+                            page ?? 1,
+                            pageSize ?? 50,
+                            status,
+                            cancellationToken)),
+                        TypedResults.Ok,
+                        context,
+                        loggerFactory.CreateLogger(nameof(AccountsAndWalletEndpoints)),
+                        cancellationToken);
+                })
+            .RequireAuthorization(policy => policy.RequireRole(CustomerRole))
+            .WithName("GetCustomerRefundRequests")
+            .WithSummary("List the authenticated customer's refund requests")
+            .Produces<RefundRequestPageApiResponse>()
+            .ProducesProblem(StatusCodes.Status400BadRequest)
+            .ProducesProblem(StatusCodes.Status401Unauthorized)
+            .ProducesProblem(StatusCodes.Status403Forbidden);
+
+        app.MapGet("/api/accounts/admin/refund-requests",
+                async Task<IResult> (
+                    int? page,
+                    int? pageSize,
+                    string? status,
+                    IAccountsAndWalletService service,
+                    HttpContext context,
+                    ILoggerFactory loggerFactory,
+                    CancellationToken cancellationToken) =>
+                {
+                    if (!TryGetActorId(context.User, out var actorId))
+                    {
+                        return AccountsAndWalletApiErrors.Unauthorized(context);
+                    }
+
+                    return await AccountsAndWalletApiErrors.ExecuteAsync(
+                        async () => ToResponse(await service.GetStaffRefundRequestsAsync(
+                            actorId,
+                            page ?? 1,
+                            pageSize ?? 50,
+                            status,
+                            cancellationToken)),
+                        TypedResults.Ok,
+                        context,
+                        loggerFactory.CreateLogger(nameof(AccountsAndWalletEndpoints)),
+                        cancellationToken);
+                })
+            .RequireAuthorization(policy => policy.RequireRole("Admin", "Support", "SupportEmployee"))
+            .WithName("GetStaffRefundRequests")
+            .WithSummary("List refund requests for authorized staff")
+            .Produces<RefundRequestPageApiResponse>()
+            .ProducesProblem(StatusCodes.Status400BadRequest)
+            .ProducesProblem(StatusCodes.Status401Unauthorized)
+            .ProducesProblem(StatusCodes.Status403Forbidden);
+
+        app.MapGet("/api/accounts/refund-requests/{refundRequestId:guid}",
+                async Task<IResult> (
+                    Guid refundRequestId,
+                    IAccountsAndWalletService service,
+                    HttpContext context,
+                    ILoggerFactory loggerFactory,
+                    CancellationToken cancellationToken) =>
+                {
+                    if (!TryGetActorId(context.User, out var actorId))
+                    {
+                        return AccountsAndWalletApiErrors.Unauthorized(context);
+                    }
+
+                    return await AccountsAndWalletApiErrors.ExecuteAsync(
+                        () => service.GetRefundRequestAsync(refundRequestId, actorId, cancellationToken),
+                        result => result is null
+                            ? AccountsAndWalletApiErrors.NotFound(context)
+                            : TypedResults.Ok(ToResponse(result)),
+                        context,
+                        loggerFactory.CreateLogger(nameof(AccountsAndWalletEndpoints)),
+                        cancellationToken);
+                })
+            .RequireAuthorization(policy => policy.RequireRole(CustomerRole, "Admin", "Support", "SupportEmployee"))
+            .WithName("GetRefundRequest")
+            .WithSummary("Get a refund request visible to the authenticated actor")
+            .Produces<RefundApiResponse>()
+            .ProducesProblem(StatusCodes.Status401Unauthorized)
+            .ProducesProblem(StatusCodes.Status403Forbidden)
+            .ProducesProblem(StatusCodes.Status404NotFound);
+
+        app.MapPost("/api/accounts/admin/refund-requests/{refundRequestId:guid}/rejection",
+                async Task<IResult> (
+                    Guid refundRequestId,
+                    ReasonApiRequest request,
+                    IAccountsAndWalletService service,
+                    HttpContext context,
+                    ILoggerFactory loggerFactory,
+                    CancellationToken cancellationToken) =>
+                {
+                    if (request is null)
+                    {
+                        return AccountsAndWalletApiErrors.BadRequest(context, "A rejection reason is required.");
+                    }
+
+                    if (!TryGetActorId(context.User, out var actorId))
+                    {
+                        return AccountsAndWalletApiErrors.Unauthorized(context);
+                    }
+
+                    return await AccountsAndWalletApiErrors.ExecuteAsync(
+                        async () => ToResponse(await service.RejectRefundAsync(
+                            new RejectRefundCommand(refundRequestId, actorId, request.Reason),
+                            cancellationToken)),
+                        TypedResults.Ok,
+                        context,
+                        loggerFactory.CreateLogger(nameof(AccountsAndWalletEndpoints)),
+                        cancellationToken);
+                })
+            .RequireAuthorization(policy => policy.RequireRole("Admin", "Support", "SupportEmployee"))
+            .ValidateRequest<ReasonApiRequest>()
+            .WithName("RejectRefund")
+            .WithSummary("Reject a pending refund request without moving money")
+            .WithDescription("Requires a persisted authorized staff actor and a non-empty reason. The status change and audit record commit atomically; no ledger entry or wallet movement is created.")
+            .Produces<RefundApiResponse>()
+            .ProducesProblem(StatusCodes.Status400BadRequest)
+            .ProducesProblem(StatusCodes.Status401Unauthorized)
+            .ProducesProblem(StatusCodes.Status403Forbidden)
+            .ProducesProblem(StatusCodes.Status404NotFound)
+            .ProducesProblem(StatusCodes.Status409Conflict);
+
         return app;
     }
 
@@ -708,7 +959,9 @@ public static class AccountsAndWalletEndpoints
             result.Name,
             result.VerificationLevel.ToString(),
             result.IsBlocked,
-            ToDateTimeOffset(result.RegisteredAt));
+            ToDateTimeOffset(result.RegisteredAt),
+            result.MobileNumber,
+            result.EmailAddress);
 
     private static AccountStatusApiResponse ToResponse(AccountStatusDto result) =>
         new(result.AccountId, result.CustomerId, result.IsBlocked);
@@ -737,8 +990,23 @@ public static class AccountsAndWalletEndpoints
             result.Status.ToString(),
             result.RequestedBy,
             result.ApprovedBy,
+            result.DecidedBy,
             result.DecidedAt is { } decidedAt ? ToDateTimeOffset(decidedAt) : null,
             result.Reason);
+
+    private static RefundRequestPageApiResponse ToResponse(RefundRequestPageDto result) =>
+        new(
+            result.Page,
+            result.PageSize,
+            result.TotalCount,
+            result.Items.Select(ToResponse).ToArray());
+
+    private static CustomerListPageApiResponse ToResponse(CustomerListPageDto result) =>
+        new(
+            result.Page,
+            result.PageSize,
+            result.TotalCount,
+            result.Items.Select(ToResponse).ToArray());
 
     private static PaymentLimitRuleApiResponse ToResponse(PaymentLimitRuleDto result) =>
         new(
@@ -750,6 +1018,18 @@ public static class AccountsAndWalletEndpoints
 
     private static DateTimeOffset ToDateTimeOffset(DateTime value) =>
         new(DateTime.SpecifyKind(value, DateTimeKind.Utc));
+
+    private static string RedactAuditReason(string value)
+    {
+        var result = Regex.Replace(
+            value,
+            @"(token|secret|password|credential)\s*[:=]\s*[^,\s;]+",
+            "$1=[redacted]",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        result = Regex.Replace(result, @"[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}", "[redacted-email]");
+        result = Regex.Replace(result, @"\d{8,}", "[redacted-number]");
+        return result.Length <= 512 ? result : result[..512];
+    }
 }
 
 internal static class AccountsAndWalletApiErrors
@@ -771,6 +1051,9 @@ internal static class AccountsAndWalletApiErrors
     {
         "The registration operation has already been used.",
         "The registration operation identifier has already been used.",
+        "The email address or mobile number is already registered.",
+        "The email address is already registered.",
+        "The mobile number is already registered.",
         "The account is already blocked.",
         "The account is not blocked.",
         "The customer account is blocked.",
@@ -781,6 +1064,8 @@ internal static class AccountsAndWalletApiErrors
         "Only a completed payment owned by the customer can be refunded.",
         "A refund request already exists for this payment.",
         "Only pending refund requests can be approved.",
+        "Only pending refund requests can be rejected.",
+        "Only completed payments can have refund requests decided.",
         "Only completed payments can be refunded.",
         "The eligible refund amount has already been refunded.",
         "The hold is no longer active.",

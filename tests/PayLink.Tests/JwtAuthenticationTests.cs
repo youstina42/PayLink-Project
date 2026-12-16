@@ -136,6 +136,91 @@ public sealed class JwtAuthenticationTests
     }
 
     [Fact]
+    public async Task Email_and_mobile_login_are_normalized_and_me_returns_persisted_profile()
+    {
+        var userId = Guid.NewGuid();
+        await using var app = await CreateAppAsync();
+        await SeedUsersAsync(app.Services, hasher =>
+        [
+            CreateHashedUser(hasher, userId, "Identifier Customer", "Customer", Password)
+        ]);
+        await using (var scope = app.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<PayLinkDbContext>();
+            db.Customers.Add(new Customer
+            {
+                UserId = userId,
+                VerificationLevel = "Basic",
+                MobileNumber = "+12025550123",
+                EmailAddress = "person@example.com",
+                RegisteredAt = DateTime.UtcNow
+            });
+            await db.SaveChangesAsync();
+        }
+
+        using var client = app.GetTestClient();
+        foreach (var login in new[]
+                 {
+                     new CreateAccessTokenRequest(null, Password, " PERSON@EXAMPLE.COM "),
+                     new CreateAccessTokenRequest(null, Password, null, "+1 (202) 555-0123")
+                 })
+        {
+            using var response = await client.PostAsJsonAsync("/api/auth/token", login);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            var token = await response.Content.ReadFromJsonAsync<AccessTokenResponse>();
+            Assert.NotNull(token);
+            using var request = new HttpRequestMessage(HttpMethod.Get, "/api/auth/me");
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token!.AccessToken);
+            using var me = await client.SendAsync(request);
+            Assert.Equal(HttpStatusCode.OK, me.StatusCode);
+            var profile = await me.Content.ReadFromJsonAsync<CurrentUserResponse>();
+            Assert.NotNull(profile);
+            Assert.Equal(userId, profile!.UserId);
+            Assert.Equal("+12025550123", profile.MobileNumber);
+            Assert.Equal("person@example.com", profile.EmailAddress);
+        }
+    }
+
+    [Fact]
+    public async Task Login_with_duplicate_normalized_email_identity_is_rejected()
+    {
+        var firstId = Guid.NewGuid();
+        var secondId = Guid.NewGuid();
+        await using var app = await CreateAppAsync();
+        await SeedUsersAsync(app.Services, hasher =>
+        [
+            CreateHashedUser(hasher, firstId, "First Customer", "Customer", Password),
+            CreateHashedUser(hasher, secondId, "Second Customer", "Customer", Password)
+        ]);
+        await using (var scope = app.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<PayLinkDbContext>();
+            db.Customers.AddRange(
+                new Customer
+                {
+                    UserId = firstId,
+                    VerificationLevel = "Basic",
+                    EmailAddress = "person@example.com",
+                    RegisteredAt = DateTime.UtcNow
+                },
+                new Customer
+                {
+                    UserId = secondId,
+                    VerificationLevel = "Basic",
+                    EmailAddress = "PERSON@example.com",
+                    RegisteredAt = DateTime.UtcNow
+                });
+            await db.SaveChangesAsync();
+        }
+
+        using var client = app.GetTestClient();
+        using var response = await client.PostAsJsonAsync(
+            "/api/auth/token",
+            new CreateAccessTokenRequest(null, Password, "person@example.com"));
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+    }
+
+    [Fact]
     public async Task Expired_tokens_and_tokens_with_invalid_signatures_are_rejected()
     {
         var supportId = Guid.NewGuid();

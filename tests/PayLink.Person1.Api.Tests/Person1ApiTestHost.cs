@@ -501,6 +501,22 @@ internal sealed class ThrowingFeesAndCommissionsService : IFeesAndCommissionsSer
         CancellationToken cancellationToken = default) =>
         throw new NotSupportedException();
 
+    public Task<IReadOnlyList<FeeRuleDto>> GetFeeRulesAsync(
+        Guid actorUserId,
+        CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException();
+
+    public Task<FeeRuleDto?> GetFeeRuleAsync(
+        Guid feeRuleId,
+        Guid actorUserId,
+        CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException();
+
+    public Task<FeeRuleDto> CreateFeeRuleAsync(
+        CreateFeeRuleRequest request,
+        CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException();
+
     public Task<FeeRuleDto> UpdateFeeRuleAsync(
         UpdateFeeRuleRequest request,
         CancellationToken cancellationToken = default) =>

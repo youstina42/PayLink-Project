@@ -1,206 +1,218 @@
-
 # PayLink
 
-PayLink is a bill-payment and digital-wallet backend project developed as part of the Advanced Software Engineering year work project.
+PayLink is a .NET 9 bill-payment and digital-wallet backend built for the
+Advanced Software Engineering year-work project. Customers and agents can
+inquire about bills and pay through configured biller adapters. SQL Server is
+the durable source for users, wallet ledger movements, payments, audit records,
+and notification/reconciliation work. RabbitMQ carries notification wake-ups.
 
-The ASP.NET Core API supports wallet-backed bill payments, biller integrations, payment tracking and retries, customer notifications, and settlement reconciliation. The implementation uses SQL Server for durable financial and workflow records, and RabbitMQ to wake the asynchronous notification worker.
+The selected architecture is a **Layered Modular Monolith**: modules share one
+ASP.NET Core host and database, communicate through application contracts, and
+are not independently deployed microservices. See
+[`docs/adr/0002-layered-modular-monolith.md`](docs/adr/0002-layered-modular-monolith.md).
 
----
+## What is implemented
 
+- Accounts, JWT authentication, ledger-derived wallet balances, top-ups, account controls, and refund management.
+- Biller catalog and ElectroCo v2, AquaCo XML, and TopUpNet callback integrations, with Docker mocks.
+- Bill inquiries, idempotent wallet payments, payment history, unknown-outcome retries, and fraud checks.
+- Configurable fixed, percentage, tiered, and promotional fees; auditable agent commissions.
+- Durable asynchronous notifications through SQL-backed work records and RabbitMQ.
+- Settlement-file reconciliation, discrepancy review, and daily payment totals.
 
-## Project Objectives
+The SMS, email, and push sender adapters simulate delivery. Reconciliation's
+scheduled settlement source is filesystem-based. NetCo batch processing and
+live notification providers are not implemented. See the
+[FR-1–FR-28 compliance matrix](docs/reports/fr-1-to-fr-28-compliance-matrix.md)
+for evidence and remaining limitations.
 
-PayLink is intended to:
+## Requirements and design
 
-- Allow customers to pay utility bills using their digital wallets.
-- Support agents who make payments on behalf of customers.
-- Record wallet movements through ledger entries.
-- Prevent duplicate charges and negative wallet balances.
-- Integrate with billers that use different communication protocols.
-- Handle payment failures, timeouts, callbacks, and retries.
-- Apply service fees and agent commissions according to the project rules.
-- Provide notifications, audit records, and reconciliation reports.
+The checked-in requirements are in [`docs/requirements.md`](docs/requirements.md).
+Some priorities present in the original assignment are not present in the
+tracked requirements file; the compliance matrix records only priorities
+supported by repository evidence and does not infer missing ones.
 
-## Main Stakeholders
+Useful architecture and API documents:
 
-| Stakeholder | Responsibility / Interest |
-|---|---|
-| Customers | Pay bills, manage their wallets, and view payment history. |
-| Agents | Make payments on behalf of customers and handle cash top-ups. |
-| Billers | Receive bill payments and provide payment or settlement results. |
-| Admins | Manage billers, services, fees, and payment limits. |
-| Support Employees | Search payments, manage account blocks, approve refunds, and review reconciliation differences. |
-| PayLink Management | Monitor the service, revenue, fraud, and operational performance. |
-| Regulators | Ensure safe and traceable handling of customer funds. |
+- [Production endpoint inventory](docs/api-endpoint-inventory.md)
+- [Detailed payment API contract](docs/payment-api-reference.md)
+- [Payment lifecycle and idempotency](docs/payment-processing.md)
+- [Accounts and wallet](docs/accounts-and-wallet.md)
+- [Fees and commissions](docs/fees-and-commissions.md)
+- [Notifications and reconciliation](docs/notifications-and-reconciliation.md)
+- [Deployment](docs/deployment.md)
+- [CI workflow](docs/ci.md)
 
-## Requirements
+OpenAPI is generated at `GET /openapi/v1.json` in Development only; no
+Swagger UI is configured. The simulated-card endpoint is also Development /
+Testing-only and is not a real payment-card integration.
 
-The requirements documentation is available in [`docs/requirements.md`](docs/requirements.md).
+## Prerequisites
 
-It includes:
+- Git
+- .NET 9 SDK
+- Docker Desktop with Docker Compose v2
+- PowerShell
 
-- Project summary and stakeholders.
-- Functional requirements represented as user stories.
-- Acceptance criteria written in Given / When / Then scenarios.
-- Priorities (Must, Should, and Could).
-- Measurable non-functional requirements.
+Clone the repository and enter its root:
 
-The requirements cover the project modules, including Accounts and Wallet, Biller Catalog, Payment Processing, Biller Integration, Fees and Commissions, Notifications, Fraud Checks, and Reconciliation.
+```powershell
+git clone https://github.com/youstina42/PayLink-Project.git
+Set-Location .\PayLink-Project
+```
 
-## Implemented modules
+### One-time local environment configuration
 
-- **Authentication** — short-lived JWT tokens issued from user ID and password credentials.
-- **Accounts and Wallet** — customer registration, wallets, ledger-backed balances, account controls, refunds, and wallet top-ups.
-- **Biller Catalog and Integration** — biller/service configuration, provider adapters, callback handling, and local biller mocks.
-- **Payment Processing** — idempotent payment execution, funds holds/capture/release, payment history, retries, and fraud checks.
-- **Fees and Commissions** — fee quotes, fee rules, promotions, and commission records.
-- **Notifications** — SMS, email, and push channel adapters, message templates, payment-event observation, RabbitMQ wake-ups, and retry/undelivered handling. Provider adapters are simulated.
-- **Reconciliation** — manual CSV settlement import, reference/status/amount matching, persisted reports, and support review of differences.
+Create `.env` only if one does not already exist. Do not overwrite another
+developer's local configuration:
 
-## Design Documentation
+```powershell
+if (-not (Test-Path .env)) { Copy-Item .env.example .env }
+```
 
-The design source files are stored in [`docs/design/`](docs/design/). Diagrams are written in Mermaid so they can be reviewed and updated as the design develops.
+Set unique local-only values for `MSSQL_SA_PASSWORD`, `RABBITMQ_PASSWORD`,
+`JWT_SIGNING_KEY`, `TOPUPNET_CALLBACK_SECRET`, and `ELECTROCO_SIGNING_SECRET`.
+Use a cryptographically secure random value of at least 32 bytes for signing
+keys/secrets; keep `.env` out of Git and do not paste it into tickets or logs.
+For example, generate one value in PowerShell:
 
-Notifications and Reconciliation implementation details, API routes, and the
-accepted event-processing ADR are documented in
-[`docs/notifications-and-reconciliation.md`](docs/notifications-and-reconciliation.md)
-and [`docs/adr/0001-notifications-and-reconciliation-event-processing.md`](docs/adr/0001-notifications-and-reconciliation-event-processing.md).
+```powershell
+$rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+$bytes = New-Object byte[] 32
+$rng.GetBytes($bytes)
+[Convert]::ToBase64String($bytes)
+$rng.Dispose()
+```
 
-| Diagram | File |
-|---|---|
-| Use-case diagram | [`useCase.md`](docs/design/useCase.md) |
-| Domain class diagram | [`ClassDiagram.md`](docs/design/ClassDiagram.md) |
-| ER diagram | [`ER_Diagram.md`](docs/design/ER_Diagram.md) |
-| Pay a bill sequence diagram | [`SequenceDiagram/PayBill.md`](docs/design/SequenceDiagram/PayBill.md) |
-| Refund a failed payment sequence diagram | [`Refund_Sequence_Diagram.md`](docs/design/SequenceDiagram/Refund_Sequence_Diagram.md) |
-| Payment state diagram | [`Payment_State_Diagram.md`](docs/design/Payment_State_Diagram.md) |
+`docker-compose.yml` requires the environment variables above. Do not use CI,
+sample, or predictable values outside local testing. The repository does not
+provide a demo-data seeder; register test users and configure catalog records
+through the documented authenticated APIs or an isolated test fixture.
 
-## Payment and API Documentation
+## Start the complete local stack
 
-- [Payment processing, lifecycle, and fraud checks](docs/payment-processing.md)
-- [Payment-related API routes and OpenAPI scope](docs/payment-api-reference.md)
-- [Accounts, Wallet, Fees, and Commissions API mappings](docs/person1-api.md)
-- [Payment idempotency behavior](docs/payment-idempotency.md)
+After prerequisites and `.env` are prepared, the reproducible startup is these
+two commands:
 
-The payment service currently has no payment-creation HTTP route. The API
-reference distinguishes routes mapped by the application host from module
-mappings that are not registered there.
+```powershell
+docker compose build
+docker compose up --detach
+```
 
+Compose starts SQL Server, RabbitMQ, the API, and ElectroCo/AquaCo/TopUpNet
+mocks. The API applies EF Core migrations at startup. Compose publishes service
+ports only on loopback; do not expose SQL Server, RabbitMQ, or mock ports to the
+internet.
 
-## Technology Stack
+Check API/database health:
 
-| Area | Technology |
-|---|---|
-| Backend | .NET 9 / ASP.NET Core |
-| Language | C# |
-| Database | Microsoft SQL Server 2022 |
-| ORM | Entity Framework Core |
-| Messaging | RabbitMQ |
-| Authentication | JWT bearer |
-| Containerization | Docker and Docker Compose |
-| CI | GitHub Actions |
-| Testing | xUnit |
+```powershell
+Invoke-RestMethod http://localhost:8080/health
+```
 
-The API applies EF Core migrations at startup. Customer notifications are processed asynchronously so delivery failures do not interrupt payment execution.
+Development OpenAPI JSON is at
+[`http://localhost:8080/openapi/v1.json`](http://localhost:8080/openapi/v1.json).
+`GET /health` checks the API's SQL Server connection; it is not a provider or
+RabbitMQ end-to-end health assertion.
 
-## Repository Structure
+### Safe shutdown
+
+Stop containers without deleting data:
+
+```powershell
+docker compose stop
+```
+
+`docker compose down` removes containers and the Compose network but retains
+named SQL Server and RabbitMQ volumes. Never use `docker compose down --volumes`
+or `docker volume prune` for this project unless a separately approved,
+specific data-disposal procedure is in place.
+
+## Build and tests
+
+```powershell
+dotnet restore PayLink.sln
+dotnet format PayLink.sln --verify-no-changes --no-restore
+dotnet build PayLink.sln -c Release --no-restore
+dotnet test PayLink.sln -c Release --no-build
+```
+
+The two xUnit projects are `tests/PayLink.Tests` and
+`tests/PayLink.Person1.Api.Tests`. SQL Server tests require
+`PAYLINK_TEST_SQLSERVER` to point to a disposable SQL Server instance where
+the test identity may create and drop uniquely named test databases. Provider
+tests require `PAYLINK_PROVIDER_INTEGRATION_TESTS=1` and the three mocks/API to
+be running. The live RabbitMQ test requires
+`PAYLINK_RABBITMQ_INTEGRATION_TESTS=true` and RabbitMQ connection variables.
+Without these opt-ins, xUnit marks the corresponding tests skipped; the CI
+workflow now separately runs and validates non-empty, zero-skip result files
+for those required suites. Do not point integration tests at a development or
+production database.
+
+## Coverage
+
+CI measures the union of domain lines instrumented by both test projects,
+merges Cobertura with ReportGenerator, and fails below 70% line coverage. The
+reported historical measurement is 85.9% (251/292 lines) and 81.2% (108/133
+branches); it is not a measurement from the current documentation-only audit.
+Use [`docs/reports/paylink-domain-coverage.md`](docs/reports/paylink-domain-coverage.md)
+for the exact reproduction commands and scope.
+
+## Performance harness
+
+The actual HTTP load harness is in `tools/PayLink.LoadTest`. It requires
+isolated test data, pre-funded test accounts through approved audited flows,
+and unique idempotency keys; it never writes wallet balances directly. The
+100 payments/second for 60 seconds target has not been measured. Safe setup,
+the exact reproduction command, and result fields are documented in
+[`docs/reports/paylink-load-test.md`](docs/reports/paylink-load-test.md).
+
+## CI and deployment
+
+`.github/workflows/ci.yml` runs formatting, Release build, both test projects,
+SQL Server, Docker provider, and live RabbitMQ tests, merges domain coverage,
+and builds the Compose images. After successful CI for a push to `main`,
+`.github/workflows/deploy.yml` uses a Windows self-hosted runner on the team's
+laptop to build and deploy the complete Compose stack, then checks SQL Server,
+RabbitMQ, all mock containers, and the API health endpoint. A failed
+deployment attempts to restore the previous tagged application and mock
+images; it does not roll back database migrations or delete persistent
+volumes. The pipeline has not yet been verified on the deployment laptop. See
+[`docs/ci.md`](docs/ci.md) and [`docs/deployment.md`](docs/deployment.md).
+
+The project has no approved production cloud SKU/region, public biller
+credentials, live notification-provider credentials, or external settlement
+connector. The mock-backed Compose stack is for development and demonstrations,
+not real financial processing.
+
+## Troubleshooting
+
+- **Compose says a required variable is missing:** create/complete `.env` from
+  `.env.example`; do not edit the existing file blindly or commit it.
+- **API stays unhealthy:** inspect `docker compose ps` and
+  `docker compose logs api db`; migrations run at API startup. Preserve the
+  named volumes and address the reported error rather than resetting data.
+- **A port is already in use:** stop only the identified process or change a
+  documented local port mapping; do not kill processes by name.
+- **OpenAPI is unavailable:** confirm the API is running in Development and
+  request `/openapi/v1.json`; production intentionally does not expose it.
+- **Infrastructure tests are skipped:** set the specific opt-in variables
+  and start the required isolated services; a skipped test is not a pass.
+- **No initial fee rules or catalog data:** the repository has no seed command.
+  Add active biller/service data and fee rules through authorized, isolated
+  setup; do not invent persisted service IDs.
+
+## Repository layout
 
 ```text
 PayLink-Project/
-├── .github/
-│   └── workflows/
-│       ├── ci.yml
-│       └── deploy.yml
-├── docs/
-│   ├── adr/
-│   ├── design/
-│   ├── deployment.md
-│   ├── requirements.md
-│   └── notifications-and-reconciliation.md
-├── src/
-│   └── PayLink.Api/
-│       ├── Data/
-│       ├── Migrations/
-│       └── Modules/
-│       ├── Program.cs
-│       ├── Dockerfile
-│       └── PayLink.Api.csproj
-├── tests/
-│   └── PayLink.Tests/
-│   └── PayLink.Person1.Api.Tests/
+├── .github/workflows/       CI and local Compose deployment
+├── docs/                    Requirements, API, architecture, test, and ops docs
+├── mocks/                   ElectroCo, AquaCo, and TopUpNet HTTP mocks
+├── src/PayLink.Api/         Layered modular ASP.NET Core API
+├── tests/                   Two xUnit test projects
+├── tools/PayLink.LoadTest/  Safe production-route load harness
 ├── docker-compose.yml
-├── PayLink.sln
-└── README.md
+└── PayLink.sln
 ```
-
-## API overview
-
-The API is grouped by module. Important route families include:
-
-- `POST /api/auth/token` — issue a JWT access token for active non-`System` accounts.
-- `/api/accounts/*` — customer, account, and wallet operations.
-- `/api/billers/*`, `/api/admin/billers`, and `/api/biller-callbacks/*` — active customer biller catalog, Admin-protected catalog management with audit logging, and provider callbacks.
-- `/api/fees/*` and `/api/admin/fees/*` — fee quotes, rules, and promotions.
-- `/api/notifications/*` — authenticated notification creation and status/list retrieval. Customers can access only their own notifications; support/admin roles can access customer records.
-- `/api/reconciliation/*` — settlement import and report/difference review; requires an Admin, Support, or SupportEmployee token.
-- `GET /health` — API and database health.
-
-In Development, OpenAPI is available at `GET /openapi/v1.json`, and `Cors:AllowedOrigins` allows `http://localhost:5173` and `https://localhost:5173`. Production uses the real `PaymentBillerAdapter` by default (`Payments:UseSimulatedBillerAdapter` is Development/Testing opt-in only). See the module documentation for notification and reconciliation request formats.
-
-## Docker Compose
-
-Compose starts the API, SQL Server 2022, RabbitMQ, and the ElectroCo, AquaCo, and TopUpNet mock billers. SQL Server and RabbitMQ use persistent volumes; SQL Server, RabbitMQ, and the mocks expose local health endpoints/ports.
-
-Copy `.env.example` to `.env`, replace every placeholder with local-only values, and keep `.env` untracked:
-
-```powershell
-Copy-Item .env.example .env
-```
-
-Set `JWT_SIGNING_KEY` to a private random value of at least 32 bytes. Never use the CI-only or example values outside local testing.
-
-## Run Locally
-
-### Prerequisites
-
-- [Git](https://git-scm.com/)
-- [.NET 9 SDK](https://dotnet.microsoft.com/download/dotnet/9.0)
-- [Docker Desktop](https://www.docker.com/products/docker-desktop/)
-
-### Start the application
-
-```powershell
-docker compose up --build
-```
-
-After the containers are healthy, check:
-
-```text
-http://localhost:8080/health
-```
-
-The health endpoint returns JSON indicating API and database status. Stop the stack with `Ctrl+C`; remove containers with:
-
-```powershell
-docker compose down
-```
-
-The SQL Server and RabbitMQ data volumes are retained by this command.
-
-## Tests and CI
-
-Run the full solution tests locally:
-
-```powershell
-dotnet test PayLink.sln
-```
-
-The xUnit projects cover application/unit behavior, API contracts and authorization, payment workflows, notification retries, and reconciliation. SQL Server and Docker provider integration tests require their corresponding services.
-
-GitHub Actions runs from `.github/workflows/ci.yml` on pushes and pull requests. It checks formatting, builds the solution, starts a temporary Compose environment, waits for service health, runs tests and provider/SQL integration checks, and enforces a **70% line-coverage threshold for domain classes**. That threshold is not an overall-application coverage target; the workflow uploads a coverage report artifact.
-
-After a successful CI run for a push to `main`, `.github/workflows/deploy.yml` deploys that tested commit to the configured Linux Docker host over SSH, checks `/health`, and restores the previous release if deployment or health verification fails. See [`docs/deployment.md`](docs/deployment.md) for VM setup, required GitHub secrets, and operational limits.
-
-The Compose stack includes simulated biller services for project development and demonstration; it is not configured to process real biller transactions. Compose-published ports bind to loopback, and the API should be exposed externally only through a separately configured HTTPS reverse proxy.
-
-

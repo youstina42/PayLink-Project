@@ -131,6 +131,13 @@ write an atomic `ReconciliationDifferenceResolved` audit log entry.
   a separately audited provider-status recheck and append a report without
   duplicating the settlement file or rows; prior reports and differences remain
   intact. Corrected files with a different hash create a new `RevisionNumber`.
+- `ReconciliationReport.IsProcessed` distinguishes an incomplete claim from a
+  finalized report. Phase A persists an unprocessed report before matching;
+  Phase C atomically persists the summary/discrepancies and marks it processed.
+  A replay resumes the same incomplete report after a process interruption.
+  Completed duplicate imports remain no-ops. The migration marks legacy reports
+  complete only when their summary or persisted discrepancies prove completion;
+  ambiguous zero-match reports remain eligible for replay.
 - `DailyReconciliationWorker` + `DailyReconciliationJobService` run nightly
   using `TimeProvider`, `ISettlementFileSource` (`FileSystemSettlementFileSource`
   when `Reconciliation:SettlementDirectory` is configured), and durable
@@ -141,9 +148,32 @@ write an atomic `ReconciliationDifferenceResolved` audit log entry.
   Jobs skipped because identical content was already processed use
   `SKIPPED_DUPLICATE`; only newly processed reports count as generated.
 
+## Architecture and assignment acceptance
+
+| Module | Actual architecture | Requirement assessment | Confirmed remaining capability gap |
+|---|---|---|---|
+| Notifications | Layered module in the API host. `PaymentNotificationObserver` polls committed payment-history events and persists notification work; `NotificationWorker` consumes RabbitMQ wake-ups and SQL recovery polling. RabbitMQ is transport, SQL is durable state. | Satisfies asynchronous completion/failure (and Unknown) notification creation, SMS/email/push channel routing, templates, non-blocking payment processing, three retries after the initial failure, terminal `UNDELIVERED`, duplicate-event protection, and worker recovery. | The three senders in `Infrastructure/Providers/NotificationSenders.cs` simulate delivery; production SMS/email/push provider integrations and push-token resolution are not implemented. No provider contract/credentials were supplied, so none were invented. |
+| Reconciliation | Layered service module in the API host. Manual HTTP imports and `DailyReconciliationWorker` call `ReconciliationService`; payment settlement crosses the `IPaymentReconciliationSettlementService` boundary. RabbitMQ is not used for settlement processing. | Satisfies import, matching by biller/reference/provider reference/amount/currency/period, status and amount comparison, discrepancy reports, duplicate-content protection, corrected-file revisions, bounded retries, worker lease recovery, per-biller failure isolation, and safe handling of Unknown payments. | `FileSystemSettlementFileSource` is the implemented scheduled source. Production SFTP/HTTPS settlement connectors are not present. External provider status-query semantics remain limited to the adapters' implemented contracts. |
+
+These are internal modules, not independently deployed services. The
+event-driven element is the durable payment-history observer and queued
+notification delivery. Reconciliation is service-based inside the monolith.
+Reconciliation does not access another module's financial mutation path, but
+its current payment, biller, and persisted-actor reads still use the shared
+`PayLinkDbContext`; these are known read-coupling boundaries, not independent
+module-owned query contracts. The settlement transition itself remains behind
+the Payments application interface.
+Existing regression tests cover duplicate observer processing, retry
+isolation, expired worker leases, duplicate settlement imports, file revisions,
+per-biller failures, job recovery, and interrupted-import replay (see
+`tests/PayLink.Tests/Batch3NotificationsAndRabbitMqTests.cs` and
+`Batch3ReconciliationRegressionTests.cs`). Live provider, broker, and SQL
+execution depends on the corresponding integration-test configuration.
+
 ## Authentication
 
-`POST /api/auth/token` exchanges `userId` and `password` for a short-lived JWT.
+`POST /api/auth/token` exchanges a persisted UserId, normalized email address,
+or normalized mobile number plus password for a short-lived JWT.
 All notification and reconciliation endpoints require a bearer token. Customers
 may access only their own notifications. All reconciliation routes verify both
 JWT roles (`Admin`, `Support`, `SupportEmployee`) and the persisted user record

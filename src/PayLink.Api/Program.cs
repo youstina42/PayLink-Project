@@ -41,9 +41,11 @@ using PayLink.Api.Modules.Reconciliation.Application.Interfaces;
 using PayLink.Api.Modules.Reconciliation.Application.Services;
 using PayLink.Api.Modules.Reconciliation.Infrastructure;
 using PayLink.Api.Modules.Reconciliation.Infrastructure.Background;
+using PayLink.Api.Modules.Reconciliation.Infrastructure.Messaging;
 using PayLink.Api.Modules.Reconciliation.Presentation;
 using PayLink.Api.Modules.Reports.Application;
 using PayLink.Api.Modules.Reports.Presentation;
+
 
 var app = Program.BuildApplication(args);
 
@@ -127,11 +129,20 @@ public partial class Program
         // Reconciliation
         builder.Services.Configure<ReconciliationOptions>(
             builder.Configuration.GetSection(ReconciliationOptions.SectionName));
-        builder.Services.AddScoped<IPaymentReconciliationSettlementService, PaymentReconciliationSettlementService>();
-        builder.Services.AddSingleton<ISettlementFileSource, FileSystemSettlementFileSource>();
-        builder.Services.AddScoped<IReconciliationService, ReconciliationService>();
+        builder.Services.AddScoped<IPaymentReconciliationSettlementService,
+            PaymentReconciliationSettlementService>();
+        builder.Services.AddSingleton<ISettlementFileSource,
+            FileSystemSettlementFileSource>();
+        builder.Services.AddScoped<IReconciliationService,
+            ReconciliationService>();
         builder.Services.AddScoped<DailyReconciliationJobService>();
+        // RabbitMQ messaging
+        builder.Services.AddSingleton<IReconciliationQueue,
+            RabbitMqReconciliationQueue>();
+        // Daily scheduler publishes reconciliation requests
         builder.Services.AddHostedService<DailyReconciliationWorker>();
+        // Queue consumer processes reconciliation requests
+        builder.Services.AddHostedService<ReconciliationQueueWorker>();
 
         // Payment fraud checks (Chain of Responsibility). Order is enforced by FraudCheckChain.
         builder.Services.AddScoped<IFraudCheck, BlockedAccountFraudCheck>();

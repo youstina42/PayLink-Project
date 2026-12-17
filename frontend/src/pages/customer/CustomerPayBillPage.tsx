@@ -1,4 +1,5 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
+import type { ServiceBillerInfo } from '../../api/billerLookup';
 import { extractApiError, formatMoney, formatUtc, generateUuid } from '../../api/client';
 import {
   calculateFeeQuote,
@@ -38,47 +39,66 @@ export function CustomerPayBillPage() {
   const [inquiry, setInquiry] = useState<BillInquiryResult | null>(null);
   const [quote, setQuote] = useState<FeeQuoteResponse | null>(null);
 
-  // Idempotency key is generated once per payment attempt and reused if user retries the same draft.
+  // Idempotency key is generated once per payment draft and preserved when retrying the same draft.
   const [idempotencyKey, setIdempotencyKey] = useState<string>(() => generateUuid());
   const [submittedPayment, setSubmittedPayment] = useState<PaymentApiResponse | null>(null);
+  const [submittedBillerInfo, setSubmittedBillerInfo] = useState<ServiceBillerInfo | null>(null);
   const [isReplay, setIsReplay] = useState(false);
 
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const submittingRef = useRef(false);
+
+  const selectedBiller = billers.find((b) => b.id === selectedBillerId) ?? null;
+  const isTopUpNetBiller =
+    selectedBiller !== null &&
+    (selectedBiller.adapterKey.trim().toLowerCase() === 'topupnet' ||
+      selectedBiller.code.trim().toLowerCase() === 'topupnet' ||
+      selectedBiller.name.trim().toLowerCase() === 'topupnet');
+  const supportsBillInquiry = !isTopUpNetBiller;
+  const selectedService =
+    services.find((s) => s.id === selectedServiceId && s.billerId === selectedBillerId) ?? null;
+  const verifiedBillerId = selectedService?.billerId ?? '';
+  const verifiedServiceId = selectedService?.id ?? '';
 
   useEffect(() => {
+    let cancelled = false;
     void getActiveBillers()
-      .then((list) => setBillers(list))
-      .catch((err: unknown) => setError(extractApiError(err)));
+      .then((list) => {
+        if (!cancelled) setBillers(list);
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) setError(extractApiError(err));
+      });
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   useEffect(() => {
-    setServices([]);
-    setSelectedServiceId('');
-    setFields([]);
-    setFieldValues({});
-    setInquiry(null);
-    setQuote(null);
-    setValidationMsg(null);
-    setIdempotencyKey(generateUuid());
-
     if (!selectedBillerId) return;
+    let cancelled = false;
     void getBillerServices(selectedBillerId)
-      .then((list) => setServices(list))
-      .catch((err: unknown) => setError(extractApiError(err)));
+      .then((list) => {
+        if (cancelled) return;
+        setServices(list.filter((s) => s.billerId === selectedBillerId));
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        setServices([]);
+        setError(extractApiError(err));
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [selectedBillerId]);
 
   useEffect(() => {
-    setFields([]);
-    setFieldValues({});
-    setInquiry(null);
-    setQuote(null);
-    setValidationMsg(null);
-    setIdempotencyKey(generateUuid());
-
-    if (!selectedBillerId || !selectedServiceId) return;
-    void getRequiredFields(selectedBillerId, selectedServiceId)
+    if (!verifiedBillerId || !verifiedServiceId) return;
+    let cancelled = false;
+    void getRequiredFields(verifiedBillerId, verifiedServiceId)
       .then((list) => {
+        if (cancelled) return;
         setFields(list);
         const initial: Record<string, string> = {};
         for (const f of list) {
@@ -86,25 +106,102 @@ export function CustomerPayBillPage() {
         }
         setFieldValues(initial);
       })
-      .catch((err: unknown) => setError(extractApiError(err)));
-  }, [selectedBillerId, selectedServiceId]);
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        setFields([]);
+        setFieldValues({});
+        setError(extractApiError(err));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [verifiedBillerId, verifiedServiceId]);
 
-  const selectedService = services.find((s) => s.id === selectedServiceId) ?? null;
+  const clearPaymentDraftState = () => {
+    setInquiry(null);
+    setQuote(null);
+    setValidationMsg(null);
+    setError(null);
+    setSubmittedPayment(null);
+    setSubmittedBillerInfo(null);
+    setIsReplay(false);
+    setIdempotencyKey(generateUuid());
+  };
+
+  const handleBillerChange = (nextBillerId: string) => {
+    setSelectedBillerId(nextBillerId);
+    setSelectedServiceId('');
+    setServices([]);
+    setFields([]);
+    setFieldValues({});
+    setAmountInput('');
+    clearPaymentDraftState();
+  };
+
+  const handleServiceChange = (nextServiceId: string) => {
+    const validService =
+      nextServiceId === ''
+        ? null
+        : (services.find((s) => s.id === nextServiceId && s.billerId === selectedBillerId) ?? null);
+    setSelectedServiceId(validService?.id ?? '');
+    setFields([]);
+    setFieldValues({});
+    setAmountInput('');
+    clearPaymentDraftState();
+  };
+
+  const handleStartNewPayment = () => {
+    setSelectedBillerId('');
+    setSelectedServiceId('');
+    setServices([]);
+    setFields([]);
+    setFieldValues({});
+    setAmountInput('');
+    clearPaymentDraftState();
+  };
+
+  const isCompletedSubmitted = submittedPayment?.state.toLowerCase() === 'completed';
+  const isUnknownSubmitted = submittedPayment?.state.toLowerCase() === 'unknown';
 
   const updateFieldValue = (label: string, value: string) => {
     setFieldValues((prev) => ({ ...prev, [label]: value }));
     setInquiry(null);
+    setQuote(null);
     setValidationMsg(null);
+    setError(null);
+    if (submittedPayment) {
+      setSubmittedPayment(null);
+      setSubmittedBillerInfo(null);
+      setIsReplay(false);
+    }
+    setIdempotencyKey(generateUuid());
+  };
+
+  const handleAmountChange = (value: string) => {
+    setAmountInput(value);
+    setInquiry(null);
+    setQuote(null);
+    setValidationMsg(null);
+    setError(null);
+    if (submittedPayment) {
+      setSubmittedPayment(null);
+      setSubmittedBillerInfo(null);
+      setIsReplay(false);
+    }
     setIdempotencyKey(generateUuid());
   };
 
   const handleValidateInputs = async () => {
-    if (!selectedBillerId || !selectedServiceId) return;
+    if (!selectedService || busyAction !== null) return;
     setError(null);
     setValidationMsg(null);
     setBusyAction('validate');
     try {
-      const res = await validateCustomerInput(selectedBillerId, selectedServiceId, fieldValues);
+      const res = await validateCustomerInput(
+        selectedService.billerId,
+        selectedService.id,
+        fieldValues,
+      );
       if (res.valid) {
         setValidationMsg(res.message || 'Inputs are valid.');
       } else {
@@ -118,19 +215,24 @@ export function CustomerPayBillPage() {
   };
 
   const handleInquiry = async () => {
-    if (!selectedServiceId) return;
+    if (!selectedService || !supportsBillInquiry || busyAction !== null) return;
     setError(null);
     setInquiry(null);
     setBusyAction('inquiry');
     try {
       const res = await createBillInquiry({
         customerId,
-        serviceId: selectedServiceId,
+        serviceId: selectedService.id,
         inputs: fieldValues,
       });
       setInquiry(res);
       setAmountInput(res.amountDue.toFixed(2));
       setQuote(null);
+      if (submittedPayment) {
+        setSubmittedPayment(null);
+        setSubmittedBillerInfo(null);
+        setIsReplay(false);
+      }
       setIdempotencyKey(generateUuid());
     } catch (err) {
       setError(extractApiError(err));
@@ -140,7 +242,7 @@ export function CustomerPayBillPage() {
   };
 
   const handleFeeQuote = async () => {
-    if (!selectedServiceId) return;
+    if (!selectedService || busyAction !== null) return;
     const numericAmount = inquiry ? inquiry.amountDue : Number(amountInput);
     if (!Number.isFinite(numericAmount) || numericAmount <= 0) {
       setError('Enter a valid positive amount before requesting a fee quote.');
@@ -150,7 +252,7 @@ export function CustomerPayBillPage() {
     setError(null);
     setBusyAction('quote');
     try {
-      const res = await calculateFeeQuote(selectedServiceId, numericAmount);
+      const res = await calculateFeeQuote(selectedService.id, numericAmount);
       setQuote(res);
     } catch (err) {
       setError(extractApiError(err));
@@ -161,46 +263,53 @@ export function CustomerPayBillPage() {
 
   const handlePaySubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedServiceId || busyAction !== null) return;
-
-    const numericAmount = inquiry ? inquiry.amountDue : Number(amountInput);
-    if (!Number.isFinite(numericAmount) || numericAmount <= 0) {
-      setError('Enter a valid positive payment amount or run a bill inquiry first.');
+    if (!selectedService || busyAction !== null || submittedPayment !== null || submittingRef.current) {
       return;
     }
 
+    const numericAmount = inquiry ? inquiry.amountDue : Number(amountInput);
+    if (!Number.isFinite(numericAmount) || numericAmount <= 0) {
+      setError(
+        supportsBillInquiry
+          ? 'Enter a valid positive payment amount or run a bill inquiry first.'
+          : 'Enter a valid positive payment amount.',
+      );
+      return;
+    }
+
+    submittingRef.current = true;
     setError(null);
     setBusyAction('pay');
     try {
       const { payment, isReplay: replayed } = await createPayment({
         customerId,
-        serviceId: selectedServiceId,
+        serviceId: selectedService.id,
         amount: numericAmount,
         idempotencyKey,
         inquiryId: inquiry?.inquiryId ?? null,
         inputs: fieldValues,
       });
       setIsReplay(replayed);
+      setSubmittedBillerInfo(
+        selectedBiller
+          ? {
+              billerId: selectedBiller.id,
+              billerName: selectedBiller.name,
+              billerCode: selectedBiller.code,
+              serviceId: selectedService.id,
+              serviceName: selectedService.name,
+            }
+          : null,
+      );
       const detail = await getPaymentById(payment.paymentId);
       setSubmittedPayment(detail);
     } catch (err) {
       setError(extractApiError(err));
     } finally {
+      submittingRef.current = false;
       setBusyAction(null);
     }
   };
-
-  const handleStartNewPayment = () => {
-    setSubmittedPayment(null);
-    setIsReplay(false);
-    setInquiry(null);
-    setQuote(null);
-    setValidationMsg(null);
-    setError(null);
-    setIdempotencyKey(generateUuid());
-  };
-
-  const isUnknownSubmitted = submittedPayment?.state.toLowerCase() === 'unknown';
 
   return (
     <div>
@@ -221,7 +330,8 @@ export function CustomerPayBillPage() {
                   id="billerSelect"
                   className="form-select"
                   value={selectedBillerId}
-                  onChange={(e) => setSelectedBillerId(e.target.value)}
+                  onChange={(e) => handleBillerChange(e.target.value)}
+                  disabled={busyAction !== null}
                   required
                 >
                   <option value="">-- Select an active biller --</option>
@@ -240,9 +350,9 @@ export function CustomerPayBillPage() {
                 <select
                   id="serviceSelect"
                   className="form-select"
-                  value={selectedServiceId}
-                  onChange={(e) => setSelectedServiceId(e.target.value)}
-                  disabled={!selectedBillerId}
+                  value={selectedService?.id ?? ''}
+                  onChange={(e) => handleServiceChange(e.target.value)}
+                  disabled={!selectedBillerId || busyAction !== null}
                   required
                 >
                   <option value="">-- Select a service --</option>
@@ -264,7 +374,7 @@ export function CustomerPayBillPage() {
                       type="button"
                       className="btn btn-outline-secondary btn-sm"
                       onClick={() => void handleValidateInputs()}
-                      disabled={busyAction !== null}
+                      disabled={busyAction !== null || isUnknownSubmitted}
                     >
                       {busyAction === 'validate' ? 'Validating...' : 'Validate Inputs'}
                     </button>
@@ -286,6 +396,7 @@ export function CustomerPayBillPage() {
                             className="form-control form-control-sm"
                             value={fieldValues[field.label] ?? ''}
                             onChange={(e) => updateFieldValue(field.label, e.target.value)}
+                            disabled={busyAction !== null || isUnknownSubmitted}
                             required={field.validationRule.toLowerCase().includes('required')}
                           />
                         </div>
@@ -306,13 +417,9 @@ export function CustomerPayBillPage() {
                       min="0.01"
                       className="form-control"
                       value={amountInput}
-                      onChange={(e) => {
-                        setAmountInput(e.target.value);
-                        setInquiry(null);
-                        setQuote(null);
-                        setIdempotencyKey(generateUuid());
-                      }}
+                      onChange={(e) => handleAmountChange(e.target.value)}
                       readOnly={Boolean(inquiry)}
+                      disabled={busyAction !== null || isUnknownSubmitted}
                       required
                     />
                     {inquiry && (
@@ -323,20 +430,29 @@ export function CustomerPayBillPage() {
                   </div>
 
                   <div className="col-md-8 d-flex flex-wrap gap-2">
-                    <button
-                      type="button"
-                      className="btn btn-outline-primary"
-                      onClick={() => void handleInquiry()}
-                      disabled={busyAction !== null}
-                    >
-                      {busyAction === 'inquiry' ? 'Inquiring...' : '1. Bill Inquiry'}
-                    </button>
-                    {inquiry && (
+                    {supportsBillInquiry && (
+                      <button
+                        type="button"
+                        className="btn btn-outline-primary"
+                        onClick={() => void handleInquiry()}
+                        disabled={busyAction !== null || isUnknownSubmitted}
+                      >
+                        {busyAction === 'inquiry' ? 'Inquiring...' : '1. Bill Inquiry'}
+                      </button>
+                    )}
+                    {supportsBillInquiry && inquiry && (
                       <button
                         type="button"
                         className="btn btn-outline-secondary"
+                        disabled={busyAction !== null || isUnknownSubmitted}
                         onClick={() => {
                           setInquiry(null);
+                          setQuote(null);
+                          if (submittedPayment) {
+                            setSubmittedPayment(null);
+                            setSubmittedBillerInfo(null);
+                            setIsReplay(false);
+                          }
                           setIdempotencyKey(generateUuid());
                         }}
                       >
@@ -347,7 +463,7 @@ export function CustomerPayBillPage() {
                       type="button"
                       className="btn btn-outline-info"
                       onClick={() => void handleFeeQuote()}
-                      disabled={busyAction !== null}
+                      disabled={busyAction !== null || isUnknownSubmitted}
                     >
                       {busyAction === 'quote' ? 'Quoting...' : '2. Get Fee Quote'}
                     </button>
@@ -386,10 +502,11 @@ export function CustomerPayBillPage() {
                     {submittedPayment && (
                       <button
                         type="button"
-                        className="btn btn-outline-secondary"
+                        className={isCompletedSubmitted ? 'btn btn-outline-primary' : 'btn btn-outline-secondary'}
                         onClick={handleStartNewPayment}
+                        disabled={busyAction !== null}
                       >
-                        Start New Payment
+                        {isCompletedSubmitted ? 'Pay Another Bill' : 'Start New Payment'}
                       </button>
                     )}
                     <button
@@ -398,7 +515,9 @@ export function CustomerPayBillPage() {
                       disabled={busyAction !== null || isUnknownSubmitted || Boolean(submittedPayment)}
                       title={
                         submittedPayment
-                          ? 'Click "Start New Payment" to create another payment'
+                          ? isCompletedSubmitted
+                            ? 'Click "Pay Another Bill" to start a new payment'
+                            : 'Click "Start New Payment" to create another payment'
                           : undefined
                       }
                     >
@@ -414,6 +533,22 @@ export function CustomerPayBillPage() {
 
       {submittedPayment && (
         <div className="mt-3">
+          {isCompletedSubmitted && (
+            <div className="alert alert-success d-flex justify-content-between align-items-center flex-wrap gap-2 py-2">
+              <div>
+                <strong>Payment completed:</strong> <code>{submittedPayment.reference}</code> (Total{' '}
+                <strong>{formatMoney(submittedPayment.total)}</strong>).
+              </div>
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                onClick={handleStartNewPayment}
+                disabled={busyAction !== null}
+              >
+                Pay Another Bill
+              </button>
+            </div>
+          )}
           {isReplay && (
             <div className="alert alert-info py-2 small">
               Idempotent replay detected: returned the existing payment for key{' '}
@@ -422,6 +557,7 @@ export function CustomerPayBillPage() {
           )}
           <PaymentDetailPanel
             payment={submittedPayment}
+            billerInfo={submittedBillerInfo ?? undefined}
             onUpdated={(updated) => setSubmittedPayment(updated)}
           />
         </div>

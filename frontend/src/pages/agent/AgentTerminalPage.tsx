@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { extractApiError, formatMoney, formatUtc, generateUuid } from '../../api/client';
 import {
   agentCashTopUp,
@@ -49,45 +49,116 @@ export function AgentTerminalPage() {
   const [isReplay, setIsReplay] = useState(false);
   const [payBusy, setPayBusy] = useState<string | null>(null);
   const [payError, setPayError] = useState<string | null>(null);
+  const paySubmittingRef = useRef(false);
+
+  const selectedBiller = billers.find((b) => b.id === selectedBillerId) ?? null;
+  const isTopUpNetBiller =
+    selectedBiller !== null &&
+    (selectedBiller.adapterKey.trim().toLowerCase() === 'topupnet' ||
+      selectedBiller.code.trim().toLowerCase() === 'topupnet' ||
+      selectedBiller.name.trim().toLowerCase() === 'topupnet');
+  const supportsBillInquiry = !isTopUpNetBiller;
+  const selectedService =
+    services.find((s) => s.id === selectedServiceId && s.billerId === selectedBillerId) ?? null;
+  const verifiedBillerId = selectedService?.billerId ?? '';
+  const verifiedServiceId = selectedService?.id ?? '';
 
   useEffect(() => {
+    let cancelled = false;
     void getActiveBillers()
-      .then(setBillers)
-      .catch((err: unknown) => setPayError(extractApiError(err)));
+      .then((list) => {
+        if (!cancelled) setBillers(list);
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) setPayError(extractApiError(err));
+      });
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   useEffect(() => {
-    setServices([]);
-    setSelectedServiceId('');
-    setFields([]);
-    setFieldValues({});
-    setInquiry(null);
-    setQuote(null);
-    setValidationMsg(null);
-    setIdempotencyKey(generateUuid());
     if (!selectedBillerId) return;
+    let cancelled = false;
     void getBillerServices(selectedBillerId)
-      .then(setServices)
-      .catch((err: unknown) => setPayError(extractApiError(err)));
+      .then((list) => {
+        if (!cancelled) setServices(list.filter((s) => s.billerId === selectedBillerId));
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) {
+          setServices([]);
+          setPayError(extractApiError(err));
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [selectedBillerId]);
 
   useEffect(() => {
-    setFields([]);
-    setFieldValues({});
-    setInquiry(null);
-    setQuote(null);
-    setValidationMsg(null);
-    setIdempotencyKey(generateUuid());
-    if (!selectedBillerId || !selectedServiceId) return;
-    void getRequiredFields(selectedBillerId, selectedServiceId)
+    if (!verifiedBillerId || !verifiedServiceId) return;
+    let cancelled = false;
+    void getRequiredFields(verifiedBillerId, verifiedServiceId)
       .then((list) => {
+        if (cancelled) return;
         setFields(list);
         const init: Record<string, string> = {};
         for (const f of list) init[f.label] = '';
         setFieldValues(init);
       })
-      .catch((err: unknown) => setPayError(extractApiError(err)));
-  }, [selectedBillerId, selectedServiceId]);
+      .catch((err: unknown) => {
+        if (!cancelled) {
+          setFields([]);
+          setFieldValues({});
+          setPayError(extractApiError(err));
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [verifiedBillerId, verifiedServiceId]);
+
+  const clearAgentPaymentDraft = () => {
+    setInquiry(null);
+    setQuote(null);
+    setValidationMsg(null);
+    setPayError(null);
+    setSubmittedPayment(null);
+    setIsReplay(false);
+    setIdempotencyKey(generateUuid());
+  };
+
+  const handleAgentBillerChange = (nextBillerId: string) => {
+    setSelectedBillerId(nextBillerId);
+    setSelectedServiceId('');
+    setServices([]);
+    setFields([]);
+    setFieldValues({});
+    setAmountInput('');
+    clearAgentPaymentDraft();
+  };
+
+  const handleAgentServiceChange = (nextServiceId: string) => {
+    const valid =
+      nextServiceId === ''
+        ? null
+        : (services.find((s) => s.id === nextServiceId && s.billerId === selectedBillerId) ?? null);
+    setSelectedServiceId(valid?.id ?? '');
+    setFields([]);
+    setFieldValues({});
+    setAmountInput('');
+    clearAgentPaymentDraft();
+  };
+
+  const handleAgentNewPayment = () => {
+    setSelectedBillerId('');
+    setSelectedServiceId('');
+    setServices([]);
+    setFields([]);
+    setFieldValues({});
+    setAmountInput('');
+    clearAgentPaymentDraft();
+  };
 
   const handleCashTopUp = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -117,12 +188,16 @@ export function AgentTerminalPage() {
   };
 
   const handleValidate = async () => {
-    if (!selectedBillerId || !selectedServiceId) return;
+    if (!selectedService || payBusy !== null) return;
     setPayError(null);
     setValidationMsg(null);
     setPayBusy('validate');
     try {
-      const res = await validateCustomerInput(selectedBillerId, selectedServiceId, fieldValues);
+      const res = await validateCustomerInput(
+        selectedService.billerId,
+        selectedService.id,
+        fieldValues,
+      );
       if (res.valid) setValidationMsg(res.message || 'Inputs are valid.');
       else setPayError((res.errors ?? ['Invalid inputs.']).join(' | '));
     } catch (err) {
@@ -133,22 +208,28 @@ export function AgentTerminalPage() {
   };
 
   const handleInquiry = async () => {
-    if (!payCustomerId.trim() || !selectedServiceId) {
+    if (!supportsBillInquiry) return;
+    if (!payCustomerId.trim() || !selectedService) {
       setPayError('Customer ID and Service are required for inquiry.');
       return;
     }
+    if (payBusy !== null) return;
     setPayError(null);
     setInquiry(null);
     setPayBusy('inquiry');
     try {
       const res = await createBillInquiry({
         customerId: payCustomerId.trim(),
-        serviceId: selectedServiceId,
+        serviceId: selectedService.id,
         inputs: fieldValues,
       });
       setInquiry(res);
       setAmountInput(res.amountDue.toFixed(2));
       setQuote(null);
+      if (submittedPayment) {
+        setSubmittedPayment(null);
+        setIsReplay(false);
+      }
       setIdempotencyKey(generateUuid());
     } catch (err) {
       setPayError(extractApiError(err));
@@ -158,7 +239,7 @@ export function AgentTerminalPage() {
   };
 
   const handleQuote = async () => {
-    if (!selectedServiceId) return;
+    if (!selectedService || payBusy !== null) return;
     const numericAmount = inquiry ? inquiry.amountDue : Number(amountInput);
     if (!Number.isFinite(numericAmount) || numericAmount <= 0) {
       setPayError('Enter a positive amount before requesting a fee quote.');
@@ -167,7 +248,7 @@ export function AgentTerminalPage() {
     setPayError(null);
     setPayBusy('quote');
     try {
-      setQuote(await calculateFeeQuote(selectedServiceId, numericAmount));
+      setQuote(await calculateFeeQuote(selectedService.id, numericAmount));
     } catch (err) {
       setPayError(extractApiError(err));
     } finally {
@@ -177,19 +258,32 @@ export function AgentTerminalPage() {
 
   const handleAgentPayment = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!payCustomerId.trim() || !selectedServiceId || payBusy !== null) return;
+    if (
+      !payCustomerId.trim() ||
+      !selectedService ||
+      payBusy !== null ||
+      submittedPayment !== null ||
+      paySubmittingRef.current
+    ) {
+      return;
+    }
     const numericAmount = inquiry ? inquiry.amountDue : Number(amountInput);
     if (!Number.isFinite(numericAmount) || numericAmount <= 0) {
-      setPayError('Enter a valid positive amount or run a bill inquiry first.');
+      setPayError(
+        supportsBillInquiry
+          ? 'Enter a valid positive amount or run a bill inquiry first.'
+          : 'Enter a valid positive amount.',
+      );
       return;
     }
 
+    paySubmittingRef.current = true;
     setPayError(null);
     setPayBusy('pay');
     try {
       const { payment, isReplay: replayed } = await createPayment({
         customerId: payCustomerId.trim(),
-        serviceId: selectedServiceId,
+        serviceId: selectedService.id,
         amount: numericAmount,
         idempotencyKey,
         inquiryId: inquiry?.inquiryId ?? null,
@@ -200,6 +294,7 @@ export function AgentTerminalPage() {
     } catch (err) {
       setPayError(extractApiError(err));
     } finally {
+      paySubmittingRef.current = false;
       setPayBusy(null);
     }
   };
@@ -300,8 +395,7 @@ export function AgentTerminalPage() {
                   value={payCustomerId}
                   onChange={(e) => {
                     setPayCustomerId(e.target.value);
-                    setInquiry(null);
-                    setIdempotencyKey(generateUuid());
+                    clearAgentPaymentDraft();
                   }}
                   placeholder="Customer GUID"
                   required
@@ -315,7 +409,8 @@ export function AgentTerminalPage() {
                   id="agentBiller"
                   className="form-select"
                   value={selectedBillerId}
-                  onChange={(e) => setSelectedBillerId(e.target.value)}
+                  onChange={(e) => handleAgentBillerChange(e.target.value)}
+                  disabled={payBusy !== null}
                   required
                 >
                   <option value="">-- Select biller --</option>
@@ -333,9 +428,9 @@ export function AgentTerminalPage() {
                 <select
                   id="agentService"
                   className="form-select"
-                  value={selectedServiceId}
-                  onChange={(e) => setSelectedServiceId(e.target.value)}
-                  disabled={!selectedBillerId}
+                  value={selectedService?.id ?? ''}
+                  onChange={(e) => handleAgentServiceChange(e.target.value)}
+                  disabled={!selectedBillerId || payBusy !== null}
                   required
                 >
                   <option value="">-- Select service --</option>
@@ -348,7 +443,7 @@ export function AgentTerminalPage() {
               </div>
             </div>
 
-            {selectedServiceId && (
+            {selectedService && (
               <>
                 {fields.length > 0 && (
                   <div className="mb-3">
@@ -376,8 +471,7 @@ export function AgentTerminalPage() {
                             value={fieldValues[f.label] ?? ''}
                             onChange={(e) => {
                               setFieldValues((prev) => ({ ...prev, [f.label]: e.target.value }));
-                              setInquiry(null);
-                              setIdempotencyKey(generateUuid());
+                              clearAgentPaymentDraft();
                             }}
                             required={f.validationRule.toLowerCase().includes('required')}
                           />
@@ -401,24 +495,24 @@ export function AgentTerminalPage() {
                       value={amountInput}
                       onChange={(e) => {
                         setAmountInput(e.target.value);
-                        setInquiry(null);
-                        setQuote(null);
-                        setIdempotencyKey(generateUuid());
+                        clearAgentPaymentDraft();
                       }}
                       readOnly={Boolean(inquiry)}
                       required
                     />
                   </div>
                   <div className="col-md-9 d-flex flex-wrap gap-2">
-                    <button
-                      type="button"
-                      className="btn btn-outline-primary"
-                      onClick={() => void handleInquiry()}
-                      disabled={payBusy !== null}
-                    >
-                      {payBusy === 'inquiry' ? 'Inquiring...' : 'Bill Inquiry'}
-                    </button>
-                    {inquiry && (
+                    {supportsBillInquiry && (
+                      <button
+                        type="button"
+                        className="btn btn-outline-primary"
+                        onClick={() => void handleInquiry()}
+                        disabled={payBusy !== null}
+                      >
+                        {payBusy === 'inquiry' ? 'Inquiring...' : 'Bill Inquiry'}
+                      </button>
+                    )}
+                    {supportsBillInquiry && inquiry && (
                       <button
                         type="button"
                         className="btn btn-outline-secondary"
@@ -465,16 +559,13 @@ export function AgentTerminalPage() {
                     {submittedPayment && (
                       <button
                         type="button"
-                        className="btn btn-outline-secondary"
-                        onClick={() => {
-                          setSubmittedPayment(null);
-                          setIsReplay(false);
-                          setInquiry(null);
-                          setQuote(null);
-                          setIdempotencyKey(generateUuid());
-                        }}
+                        className="btn btn-outline-primary"
+                        onClick={handleAgentNewPayment}
+                        disabled={payBusy !== null}
                       >
-                        New Payment
+                        {submittedPayment.state.toLowerCase() === 'completed'
+                          ? 'Pay Another Bill'
+                          : 'New Payment'}
                       </button>
                     )}
                     <button

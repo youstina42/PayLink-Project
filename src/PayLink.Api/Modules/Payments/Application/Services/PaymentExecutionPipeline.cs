@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Data;
 using System.Globalization;
+using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.DependencyInjection;
@@ -553,70 +554,146 @@ public sealed class PaymentExecutionPipeline : IPaymentExecutionPipeline, IPayme
         CancellationToken cancellationToken)
     {
         var payment = await LoadPaymentAsync(paymentId, cancellationToken);
+        var customerWalletId = await FindCustomerWalletIdForPaymentAsync(paymentId, cancellationToken);
 
-        try
+        const int maxAttempts = 3;
+        for (var attempt = 1; ; attempt++)
         {
-            await _walletService.HoldFundsAsync(
-                new HoldFundsRequest(
-                    payment.CustomerId,
-                    payment.Id,
-                    actor.UserId,
-                    payment.Total,
-                    Currency,
-                    $"Reserve funds for payment {payment.Reference}."),
-                cancellationToken);
-        }
-        catch (InsufficientFundsException exception)
-        {
-            await RejectAsync(
-                paymentId,
-                "INSUFFICIENT_FUNDS",
-                exception.Message,
-                cancellationToken);
-            return false;
-        }
-        catch (PaymentLimitExceededException exception)
-        {
-            await RejectAsync(
-                paymentId,
-                "LIMIT_EXCEEDED",
-                exception.Message,
-                cancellationToken);
-            return false;
-        }
-        catch (IdempotencyConflictException exception)
-        {
-            await RejectAsync(
-                paymentId,
-                "HOLD_CONFLICT",
-                exception.Message,
-                cancellationToken);
-            return false;
-        }
-        catch (WalletConcurrencyException)
-        {
-            // Transient database concurrency: the payment is still Initiated and
-            // no hold was committed. Rethrow so the request can be retried safely.
-            throw;
-        }
-        catch (InvalidOperationException exception)
-        {
-            // Account blocked, payment state changed, or a limit became invalid
-            // between fraud evaluation and the hold. No money moved.
-            await RejectAsync(
-                paymentId,
-                "HOLD_REJECTED",
-                exception.Message,
-                cancellationToken);
-            return false;
-        }
+            string? rejectionCode = null;
+            string? rejectionMessage = null;
 
-        await TransitionAsync(
-            paymentId,
-            PaymentState.FundsHeld,
-            cancellationToken);
-        return true;
+            using (await PaymentConcurrencyGate.AcquireAsync(paymentId, cancellationToken))
+            {
+                await using var transaction = await BeginPaymentTransactionAsync(cancellationToken);
+                try
+                {
+                    if (transaction is not null && customerWalletId is { } walletId)
+                    {
+                        await LockWalletForUpdateAsync(walletId, cancellationToken);
+                    }
+
+                    await _walletService.HoldFundsAsync(
+                        new HoldFundsRequest(
+                            payment.CustomerId,
+                            payment.Id,
+                            actor.UserId,
+                            payment.Total,
+                            Currency,
+                            $"Reserve funds for payment {payment.Reference}."),
+                        cancellationToken);
+
+                    await TransitionAsync(
+                        paymentId,
+                        PaymentState.FundsHeld,
+                        cancellationToken);
+
+                    if (transaction is not null)
+                    {
+                        await transaction.CommitAsync(cancellationToken);
+                    }
+
+                    return true;
+                }
+                catch (InsufficientFundsException exception)
+                {
+                    await RollbackQuietlyAsync(transaction);
+                    rejectionCode = "INSUFFICIENT_FUNDS";
+                    rejectionMessage = exception.Message;
+                }
+                catch (PaymentLimitExceededException exception)
+                {
+                    await RollbackQuietlyAsync(transaction);
+                    rejectionCode = "LIMIT_EXCEEDED";
+                    rejectionMessage = exception.Message;
+                }
+                catch (IdempotencyConflictException exception)
+                {
+                    await RollbackQuietlyAsync(transaction);
+                    rejectionCode = "HOLD_CONFLICT";
+                    rejectionMessage = exception.Message;
+                }
+                catch (Exception exception) when (IsRetryableHoldConcurrencyFailure(exception))
+                {
+                    await RollbackQuietlyAsync(transaction);
+                    if (attempt >= maxAttempts)
+                    {
+                        if (exception is WalletConcurrencyException)
+                        {
+                            throw;
+                        }
+
+                        throw new WalletConcurrencyException(
+                            "The payment hold could not complete after retrying concurrency conflicts.",
+                            exception);
+                    }
+
+                    await Task.Delay(TimeSpan.FromMilliseconds(attempt * 25), cancellationToken);
+                    continue;
+                }
+                catch (InvalidOperationException exception) when (!IsHoldTransitionAtomicityFailure(exception))
+                {
+                    // Account blocked, payment state changed, or a limit became invalid
+                    // between fraud evaluation and the hold. No money moved.
+                    await RollbackQuietlyAsync(transaction);
+                    rejectionCode = "HOLD_REJECTED";
+                    rejectionMessage = exception.Message;
+                }
+                catch
+                {
+                    await RollbackQuietlyAsync(transaction);
+                    throw;
+                }
+            }
+
+            if (rejectionCode is not null)
+            {
+                await RejectAsync(
+                    paymentId,
+                    rejectionCode,
+                    rejectionMessage!,
+                    cancellationToken);
+                return false;
+            }
+        }
     }
+
+    private async Task RollbackQuietlyAsync(IDbContextTransaction? transaction)
+    {
+        if (transaction is not null)
+        {
+            try
+            {
+                await transaction.RollbackAsync(CancellationToken.None);
+            }
+            catch
+            {
+                // Transaction may already be rolled back or disposed by SQL Server.
+            }
+        }
+
+        _dbContext.ChangeTracker.Clear();
+    }
+
+    private static bool IsRetryableHoldConcurrencyFailure(Exception exception)
+    {
+        if (exception is WalletConcurrencyException or DbUpdateConcurrencyException)
+        {
+            return true;
+        }
+
+        for (Exception? current = exception; current is not null; current = current.InnerException)
+        {
+            if (current is SqlException { Number: 1205 })
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool IsHoldTransitionAtomicityFailure(InvalidOperationException exception) =>
+        exception.StackTrace?.Contains(nameof(TransitionAsync), StringComparison.Ordinal) == true;
 
     private async Task DispatchFromFundsHeldAsync(
         Guid paymentId,
@@ -1194,7 +1271,7 @@ public sealed class PaymentExecutionPipeline : IPaymentExecutionPipeline, IPayme
         return BeginTransactionAsync(cancellationToken);
 
         async Task<IDbContextTransaction?> BeginTransactionAsync(CancellationToken token) =>
-            await _dbContext.Database.BeginTransactionAsync(IsolationLevel.Serializable, token);
+            await _dbContext.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, token);
     }
 
     private async Task<Payment> LoadPaymentForUpdateAsync(

@@ -12,6 +12,11 @@ public interface IAccountsAndWalletRepository
         Func<CancellationToken, Task<T>> operation,
         CancellationToken cancellationToken = default);
 
+    Task<T> ExecuteInSerializableTransactionAsync<T>(
+        Func<CancellationToken, Task<T>> operation,
+        CancellationToken cancellationToken = default) =>
+        ExecuteInTransactionAsync(operation, cancellationToken);
+
     Task<Wallet> LockWalletAsync(Guid walletId, CancellationToken cancellationToken = default);
 
     void ClearTracking();

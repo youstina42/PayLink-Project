@@ -25,9 +25,20 @@ public sealed class EfAccountsAndWalletRepository : IAccountsAndWalletRepository
     private Task<int> SaveChangesAsync(CancellationToken cancellationToken = default) =>
         _dbContext.SaveChangesAsync(cancellationToken);
 
-    public async Task<T> ExecuteInTransactionAsync<T>(
+    public Task<T> ExecuteInTransactionAsync<T>(
         Func<CancellationToken, Task<T>> operation,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        ExecuteInTransactionCoreAsync(operation, IsolationLevel.ReadCommitted, cancellationToken);
+
+    public Task<T> ExecuteInSerializableTransactionAsync<T>(
+        Func<CancellationToken, Task<T>> operation,
+        CancellationToken cancellationToken = default) =>
+        ExecuteInTransactionCoreAsync(operation, IsolationLevel.Serializable, cancellationToken);
+
+    private async Task<T> ExecuteInTransactionCoreAsync<T>(
+        Func<CancellationToken, Task<T>> operation,
+        IsolationLevel isolationLevel,
+        CancellationToken cancellationToken)
     {
         if (_dbContext.Database.CurrentTransaction is not null)
         {
@@ -49,7 +60,7 @@ public sealed class EfAccountsAndWalletRepository : IAccountsAndWalletRepository
             try
             {
                 await using var transaction = await _dbContext.Database.BeginTransactionAsync(
-                    IsolationLevel.Serializable,
+                    isolationLevel,
                     cancellationToken);
 
                 var result = await operation(cancellationToken);

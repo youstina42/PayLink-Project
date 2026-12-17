@@ -1,23 +1,23 @@
 # PayLink Domain Line Coverage
 
-## Current measured result
+## Current measured result (Re-verified 2026-12-17)
 
-Coverage was collected from both existing test projects, limited to
-`PayLink.Api.Modules.*.Domain.*`, then merged with ReportGenerator. The merged
-result uses the union of covered/coverable source lines; project percentages
-are not added or averaged.
+Coverage was collected sequentially from both existing test projects, limited to
+`PayLink.Api.Modules.*.Domain.*`, then merged as the deduplicated union of
+covered/coverable source lines across both Cobertura XML reports; project
+percentages are not added or averaged.
 
 | Combined domain scope | Result |
 |---|---:|
-| Line coverage | **85.9% (251/292)** |
-| Branch coverage | **81.2% (108/133)** |
+| Line coverage | **85.96% (251/292)** |
+| Branch coverage | **81.20% (108/133)** |
 | Method coverage | **87.0% (74/85)** |
 | Fully covered methods | 76.4% (65/85) |
 | Classes / source files | 29 / 15 |
 
 | Test project report | Line coverage | Branch coverage |
 |---|---:|---:|
-| `PayLink.Tests` | 85.62% (250/292) | 81.20% (108/133) |
+| `PayLink.Tests` | 85.61% (250/292) | 81.20% (108/133) |
 | `PayLink.Person1.Api.Tests` | 39.38% (115/292) | 29.32% (39/133) |
 
 The project reports overlap in instrumented source lines. ReportGenerator
@@ -92,8 +92,10 @@ reportgenerator `
 
 Use an isolated test database and secret values from a secure local environment;
 do not paste production credentials into a terminal transcript or commit them.
-The recorded coverage runs passed 570 tests and skipped 36 opt-in tests in
-`PayLink.Tests`, and passed 46 and skipped 16 in `PayLink.Person1.Api.Tests`.
-Their merged output was **251/292 lines (85.9%)** and **108/133 branches
-(81.2%)**. Separately, the infrastructure-enabled full test run passed all 676
-tests with no skips; coverage was not collected in that run.
+The latest verification run (2026-12-17) collected Cobertura domain coverage
+sequentially from both projects (`PayLink.Tests` 250/292 lines = 85.61%;
+`PayLink.Person1.Api.Tests` 115/292 lines = 39.38%), yielding a deduplicated
+merged union of **251/292 lines (85.96%)** and **108/133 branches (81.20%)**
+(exceeding the 70% domain coverage requirement). Separately, the full
+infrastructure-enabled test run (SQL Server + Docker mocks + live RabbitMQ)
+passed all **680 tests (617 + 63) with 0 failures and 0 skips**.

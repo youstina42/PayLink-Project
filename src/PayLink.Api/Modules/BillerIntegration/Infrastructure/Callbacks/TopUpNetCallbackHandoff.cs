@@ -490,7 +490,7 @@ public sealed class TopUpNetCallbackHandoff(
         }
 
         return await dbContext.Database.BeginTransactionAsync(
-            IsolationLevel.Serializable,
+            IsolationLevel.ReadCommitted,
             cancellationToken);
     }
 

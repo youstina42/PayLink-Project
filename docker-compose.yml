@@ -36,6 +36,23 @@ services:
       retries: 10
       start_period: 20s
 
+  demo-init:
+    image: paylink-demo-init:${PAYLINK_IMAGE_TAG:-local}
+    build:
+      context: .
+      dockerfile: tools/PayLink.DemoSetup/Dockerfile
+    container_name: paylink-demo-init
+    restart: "no"
+    environment:
+      ASPNETCORE_ENVIRONMENT: ${ASPNETCORE_ENVIRONMENT:?Set ASPNETCORE_ENVIRONMENT to Development or Production}
+      ConnectionStrings__DefaultConnection: "Server=db,1433;Database=PayLinkDB;User Id=sa;Password=${MSSQL_SA_PASSWORD:?Please set MSSQL_SA_PASSWORD in .env};TrustServerCertificate=True"
+      PAYLINK_DEMO_ADMIN_PASSWORD: ${PAYLINK_DEMO_ADMIN_PASSWORD:-}
+      PAYLINK_DEMO_SUPPORT_PASSWORD: ${PAYLINK_DEMO_SUPPORT_PASSWORD:-}
+      PAYLINK_DEMO_AGENT_PASSWORD: ${PAYLINK_DEMO_AGENT_PASSWORD:-}
+    depends_on:
+      db:
+        condition: service_healthy
+
   api:
     image: paylink-api:${PAYLINK_IMAGE_TAG:-local}
     build:
@@ -63,6 +80,8 @@ services:
     depends_on:
       db:
         condition: service_healthy
+      demo-init:
+        condition: service_completed_successfully
       rabbitmq:
         condition: service_healthy
       electroco-mock:

@@ -107,14 +107,6 @@ try
                     options,
                     runClock,
                     cancellationToken);
-                bool? ledgerValid = final.State switch
-                {
-                    "Completed" => await HasExactlyOneLedgerEntryAsync(
-                        client, account.AccessToken, paymentId, "CAPTURE", total, cancellationToken),
-                    "Failed" or "Refunded" => await HasExactlyOneLedgerEntryAsync(
-                        client, account.AccessToken, paymentId, "RELEASE", total, cancellationToken),
-                    _ => null
-                };
 
                 attempts.Add(new AttemptResult(
                     index,
@@ -127,7 +119,7 @@ try
                     (int)response.StatusCode,
                     final.State,
                     total,
-                    ledgerValid));
+                    null));
             }
             catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException or JsonException or KeyNotFoundException or InvalidOperationException)
             {
@@ -148,7 +140,8 @@ try
         });
     runClock.Stop();
 
-    var ordered = attempts.OrderBy(item => item.Index).ToArray();
+    var rawOrdered = attempts.OrderBy(item => item.Index).ToArray();
+    var ordered = await VerifyPaymentLedgersAsync(client, rawOrdered, accounts, Math.Min(options.MaxConcurrency, 64));
     var postLatencies = ordered.Select(item => item.PostLatency.TotalMilliseconds).Order().ToArray();
     var terminalLatencies = ordered
         .Where(item => item.EndToEndLatency is not null)
@@ -454,6 +447,55 @@ static async Task<(string State, TimeSpan? Elapsed, TimeSpan? TerminalAt)> PollF
     }
 
     return (state, null, null);
+}
+
+static async Task<AttemptResult[]> VerifyPaymentLedgersAsync(
+    HttpClient client,
+    AttemptResult[] ordered,
+    IReadOnlyList<TestAccount> accounts,
+    int maxConcurrency)
+{
+    var verified = new AttemptResult[ordered.Length];
+    await Parallel.ForEachAsync(
+        Enumerable.Range(0, ordered.Length),
+        new ParallelOptions { MaxDegreeOfParallelism = maxConcurrency },
+        async (position, cancellationToken) =>
+        {
+            var item = ordered[position];
+            if (item.PaymentId is not { } paymentId || item.Total is not { } total)
+            {
+                verified[position] = item;
+                return;
+            }
+
+            var expectedType = item.State switch
+            {
+                "Completed" => "CAPTURE",
+                "Failed" or "Refunded" => "RELEASE",
+                _ => null
+            };
+            if (expectedType is null)
+            {
+                verified[position] = item;
+                return;
+            }
+
+            var account = accounts[item.Index % accounts.Count];
+            var valid = false;
+            try
+            {
+                valid = await HasExactlyOneLedgerEntryAsync(
+                    client, account.AccessToken, paymentId, expectedType, total, cancellationToken);
+            }
+            catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException or JsonException or KeyNotFoundException or InvalidOperationException)
+            {
+                valid = false;
+            }
+
+            verified[position] = item with { LedgerValid = valid };
+        });
+
+    return verified;
 }
 
 static async Task<bool> HasExactlyOneLedgerEntryAsync(

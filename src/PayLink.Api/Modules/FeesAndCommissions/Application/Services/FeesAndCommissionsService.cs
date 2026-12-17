@@ -103,51 +103,67 @@ public sealed class FeesAndCommissionsService : IFeesAndCommissionsService
             request.Type, request.Value, request.MinimumFee, request.Tiers);
         ValidateFeeRuleConfiguration(configuration);
 
-        return await _walletRepository.ExecuteInTransactionAsync(async ct =>
+        try
         {
-            var actor = await EnsureTrustedProcessingActorAsync(ct);
-            await EnsureServiceExistsAsync(request.ServiceId, ct);
-            var rules = await _repository.Query<FeeRule>()
-                .Where(rule => rule.ServiceId == request.ServiceId)
-                .ToListAsync(ct);
-            if (rules.Count > 1)
+            return await _walletRepository.ExecuteInSerializableTransactionAsync(async ct =>
             {
-                throw new InvalidOperationException(
-                    "The service has multiple fee rules; resolve the configuration before provisioning.");
+                var actor = await EnsureTrustedProcessingActorAsync(ct);
+                await EnsureServiceExistsAsync(request.ServiceId, ct);
+                var rules = await _repository.Query<FeeRule>()
+                    .Where(rule => rule.ServiceId == request.ServiceId)
+                    .ToListAsync(ct);
+                if (rules.Count > 1)
+                {
+                    throw new InvalidOperationException(
+                        "The service has multiple fee rules; resolve the configuration before provisioning.");
+                }
+
+                if (rules.Count == 1)
+                {
+                    return ToFeeRuleDto(rules[0]);
+                }
+
+                var feeRule = new FeeRule
+                {
+                    Id = Guid.NewGuid(),
+                    ServiceId = request.ServiceId,
+                    Type = request.Type.ToString(),
+                    Value = request.Value,
+                    MinFee = request.MinimumFee,
+                    Tiers = request.Tiers
+                };
+                _repository.Add(feeRule);
+                _repository.Add(new AuditLogEntry
+                {
+                    Id = Guid.NewGuid(),
+                    ActorUserId = actor.Id,
+                    ActorType = string.Equals(actor.Role, "System", StringComparison.OrdinalIgnoreCase)
+                        ? "SYSTEM"
+                        : "USER",
+                    Action = "FeeRuleProvisioned",
+                    EntityType = "FeeRule",
+                    EntityId = feeRule.Id,
+                    Why = "Initial fee rule provisioned.",
+                    OldValue = null,
+                    NewValue = SerializeFeeRule(feeRule),
+                    At = _timeProvider.GetUtcNow().UtcDateTime
+                });
+                return ToFeeRuleDto(feeRule);
+            }, cancellationToken);
+        }
+        catch (DbUpdateException exception) when (IsUniqueConstraintViolation(exception))
+        {
+            _walletRepository.ClearTracking();
+            var existing = await _repository.Query<FeeRule>()
+                .AsNoTracking()
+                .SingleOrDefaultAsync(rule => rule.ServiceId == request.ServiceId, cancellationToken);
+            if (existing is not null)
+            {
+                return ToFeeRuleDto(existing);
             }
 
-            if (rules.Count == 1)
-            {
-                return ToFeeRuleDto(rules[0]);
-            }
-
-            var feeRule = new FeeRule
-            {
-                Id = Guid.NewGuid(),
-                ServiceId = request.ServiceId,
-                Type = request.Type.ToString(),
-                Value = request.Value,
-                MinFee = request.MinimumFee,
-                Tiers = request.Tiers
-            };
-            _repository.Add(feeRule);
-            _repository.Add(new AuditLogEntry
-            {
-                Id = Guid.NewGuid(),
-                ActorUserId = actor.Id,
-                ActorType = string.Equals(actor.Role, "System", StringComparison.OrdinalIgnoreCase)
-                    ? "SYSTEM"
-                    : "USER",
-                Action = "FeeRuleProvisioned",
-                EntityType = "FeeRule",
-                EntityId = feeRule.Id,
-                Why = "Initial fee rule provisioned.",
-                OldValue = null,
-                NewValue = SerializeFeeRule(feeRule),
-                At = _timeProvider.GetUtcNow().UtcDateTime
-            });
-            return ToFeeRuleDto(feeRule);
-        }, cancellationToken);
+            throw;
+        }
     }
 
     public async Task<FeeRuleDto> UpdateFeeRuleAsync(
@@ -353,7 +369,7 @@ public sealed class FeesAndCommissionsService : IFeesAndCommissionsService
         ValidatePromotionPeriod(request.StartDate, request.EndDate);
         var reason = RequiredText(request.Reason, nameof(request.Reason));
 
-        return await _walletRepository.ExecuteInTransactionAsync(async ct =>
+        return await _walletRepository.ExecuteInSerializableTransactionAsync(async ct =>
         {
             var actor = await EnsureAdministratorAsync(request.ActorUserId, ct);
             await EnsureBillerExistsAsync(request.BillerId, ct);
@@ -396,7 +412,7 @@ public sealed class FeesAndCommissionsService : IFeesAndCommissionsService
         ValidatePromotionPeriod(request.StartDate, request.EndDate);
         var reason = RequiredText(request.Reason, nameof(request.Reason));
 
-        return await _walletRepository.ExecuteInTransactionAsync(async ct =>
+        return await _walletRepository.ExecuteInSerializableTransactionAsync(async ct =>
         {
             var actor = await EnsureAdministratorAsync(request.ActorUserId, ct);
             var promotion = await _repository.Query<Promotion>()
@@ -456,21 +472,20 @@ public sealed class FeesAndCommissionsService : IFeesAndCommissionsService
         CancellationToken cancellationToken)
     {
         var actor = await EnsureTrustedProcessingActorAsync(cancellationToken);
-        var payment = await _repository.Query<Payment>()
-            .SingleOrDefaultAsync(item => item.Id == paymentId, cancellationToken)
+        var paymentHeader = await _repository.Query<Payment>()
+            .AsNoTracking()
+            .Where(item => item.Id == paymentId)
+            .Select(item => new { item.State, item.AgentId })
+            .SingleOrDefaultAsync(cancellationToken)
             ?? throw new InvalidOperationException("The payment does not exist.");
-        if (!string.Equals(payment.State, "Completed", StringComparison.OrdinalIgnoreCase) ||
-            payment.AgentId is not { } agentId)
+        if (!string.Equals(paymentHeader.State, "Completed", StringComparison.OrdinalIgnoreCase) ||
+            paymentHeader.AgentId is not { } agentId)
         {
             return null;
         }
 
-        if (payment.Fee < 0m || decimal.Round(payment.Fee, 2) != payment.Fee)
-        {
-            throw new InvalidOperationException("The persisted payment fee is invalid.");
-        }
-
         var agentExists = await _repository.Query<Agent>()
+            .AsNoTracking()
             .AnyAsync(item => item.UserId == agentId, cancellationToken);
         if (!agentExists)
         {
@@ -483,10 +498,28 @@ public sealed class FeesAndCommissionsService : IFeesAndCommissionsService
                 item => item.OwnerUserId == agentId && item.OwnerType == "AGENT",
                 cancellationToken)
             ?? throw new InvalidOperationException("The agent wallet does not exist.");
+
+        // Lock WALLETS before loading the tracked PAYMENT row so concurrent commission
+        // calls always observe the latest committed Payment.CommissionAmount and preserve
+        // canonical WALLETS -> PAYMENTS lock ordering.
         var lockedWallet = await _walletRepository.LockWalletAsync(wallet.Id, cancellationToken);
         if (!string.Equals(lockedWallet.Currency, Currency, StringComparison.OrdinalIgnoreCase))
         {
             throw new InvalidOperationException("Agent commission wallets must use EGP.");
+        }
+
+        var payment = await _repository.Query<Payment>()
+            .SingleOrDefaultAsync(item => item.Id == paymentId, cancellationToken)
+            ?? throw new InvalidOperationException("The payment does not exist.");
+        if (!string.Equals(payment.State, "Completed", StringComparison.OrdinalIgnoreCase) ||
+            payment.AgentId != agentId)
+        {
+            return null;
+        }
+
+        if (payment.Fee < 0m || decimal.Round(payment.Fee, 2) != payment.Fee)
+        {
+            throw new InvalidOperationException("The persisted payment fee is invalid.");
         }
 
         var commission = FeeConfigurationValidation.RoundMoney(

@@ -1,104 +1,44 @@
 # PayLink Hard-Case and Infrastructure Verification
 
-## Test environment and result
+## Test environment and result (Updated 2026-12-17)
 
-The completed integration run used a uniquely named Docker Compose project with
-an isolated SQL Server database and volume, RabbitMQ, the API, and the ElectroCo,
-AquaCo, and TopUpNet Docker mocks. Existing application databases and volumes
-were not deleted or reused. The test database helpers create uniquely named
-`PayLinkTest_*` databases and remove only those databases after each test.
+The final automated integration run executed against real SQL Server (`127.0.0.1:1433`), RabbitMQ (`127.0.0.1:5672`), the API (`127.0.0.1:8080`), and the ElectroCo, AquaCo, and TopUpNet Docker mocks. Existing demonstration databases (`PayLinkDB`) and volumes were preserved untouched. SQL Server test helpers created uniquely named `PayLinkTest_*` databases and removed only those temporary databases after each test.
+
+Additionally, an isolated end-to-end Kestrel HTTP verification pass ran dedicated temporary API and mock containers (`paylink-api-hcverify`, `paylink-api-hc2verify`, `electroco-mock-hc2verify`, `topupnet-mock-hc6verify`) against disposable `PayLinkHcVerify_*` databases (dropped after verification) to close the live HTTP + SQL Server + Docker mock gaps for **HC1**, **HC2**, **HC3**, and **HC6**.
 
 | Test group | Result |
 |---|---:|
-| `PayLink.Tests` full suite with SQL Server and provider/Rabbit opt-ins | 613 passed, 0 failed, 0 skipped |
-| `PayLink.Person1.Api.Tests` full suite with SQL Server | 63 passed, 0 failed, 0 skipped |
-| Combined | 676 passed, 0 failed, 0 skipped |
-| Docker provider adapter tests | 10 passed |
-| Live RabbitMQ publish/consume test | 1 passed |
-
-The production host was also exercised through the real `Program` route graph
-with `TestServer`. That host test substitutes an EF InMemory database and a
-no-op notification queue. Therefore it is production endpoint-registration
-evidence, not a production-Kestrel + SQL Server + live-provider payment test.
+| `PayLink.Tests` full suite with SQL Server, Docker providers, and RabbitMQ enabled | **617 passed, 0 failed, 0 skipped** |
+| `PayLink.Person1.Api.Tests` full suite with SQL Server enabled | **63 passed, 0 failed, 0 skipped** |
+| **Combined automated suite** | **680 passed, 0 failed, 0 skipped** |
+| Docker provider adapter tests (included above) | 10 passed, 0 failed, 0 skipped |
+| Live RabbitMQ publish/consume/DLQ test (included above) | 1 passed, 0 failed, 0 skipped |
+| Isolated E2E Kestrel HTTP + SQL Server + Docker mock verification (HC1, HC2, HC3, HC6) | **4/4 scenarios verified** |
 
 ## Hard-case evidence map
 
-| Hard case | Evidence actually run | Gaps / evidence boundary |
+| Hard case | Evidence actually run | Verification level & remaining boundaries |
 |---|---|---|
-| 1. Duplicate payment requests | `PaymentIdempotencyTests.Same_key_and_same_payload_creates_only_one_payment_row`, `Same_key_with_different_details_is_rejected`, `Replay_returns_the_original_payment_result`, and `Concurrent_requests_with_the_same_key_create_one_payment_and_one_execution`; SQL Server: `PaymentIdempotencySqlServerIntegrationTests.Concurrent_requests_with_the_same_key_persist_one_payment_and_one_key`. | Concurrency and unique-key guarantees were verified on SQL Server, but duplicate/conflict requests were not driven through actual production-host HTTP in the SQL test. No production-host HTTP test asserted exactly one provider dispatch and one wallet charge for duplicate requests. |
-| 2. ElectroCo 12-second timeout | `PaymentExecutionPipelineTests.Biller_timeout_transitions_to_unknown_and_keeps_funds_held`, `Unknown_payment_retries_query_status_only_and_preserve_hold_for_inconclusive_results`, and `SentToBiller_payment_is_never_dispatched_again`. | These are service/pipeline tests, not a real 12-second Docker timeout against the production host. Exact 10-second configuration and 1/5/15-minute status polling were not waited out against infrastructure. No blind resend/automatic refund behavior is tested in the pipeline cases. |
-| 3. AquaCo refusal | `PaymentExecutionPipelineTests.Biller_refusal_fails_releases_and_refunds_the_payment` and `AquaCo_error_code_failure_is_released_and_records_the_failure_reason`; Docker provider tests exercise real AquaCo XML inquiries and amount validation. | End-to-end refusal through production HTTP, with real AquaCo mock, SMS and push providers, SQL ledger, and audit verification was not run. Notification senders in this repository simulate delivery. |
-| 4. Simultaneous wallet payments | SQL Server: `HardCase4SqlServerIntegrationTests.Two_distinct_concurrent_payments_cannot_reserve_more_than_the_wallet_balance`; separate DbContext instances and synchronized attempts verify one hold, nonnegative available balance, and one winner. SQL ledger-derived balance test: `AccountsAndWalletSqlServerIntegrationTests.Wallet_balance_is_derived_from_persisted_ledger_entries`. | This is the real relational concurrency test, but it invokes the service pipeline, not the HTTP host. |
-| 5. SMS outage | `Batch3NotificationsAndRabbitMqTests.HardCase5_sms_outage_does_not_block_payment_completion_or_push_and_retries_three_times_using_time_provider`; SQL worker-claim/recovery tests in `Batch3SqlServerIntegrationTests`. | Provider failure/retry behavior uses test senders and time control. A live SMS provider does not exist. RabbitMQ outage + API restart + durable SQL fallback was not run as one real-infrastructure scenario. |
-| 6. Duplicate TopUpNet callback | `Batch2SqlServerIntegrationTests.Concurrent_duplicate_and_conflicting_topupnet_callbacks_settle_once_and_audit_conflict_on_sql_server`; `Batch3SqlServerIntegrationTests.Concurrent_reconciliation_retry_and_topupnet_callback_settle_same_unknown_payment_once_on_sql_server`; Docker test `TopUpNet_mock_unknown_payment_callback_is_recorded_and_acknowledged`. | SQL races and actual mock callback delivery were tested in different suites. Concurrent duplicate/replay/signature verification through the externally reachable production callback endpoint was not jointly exercised. |
-| 7. Reconciliation discrepancy | `Batch3ReconciliationRegressionTests.HardCase7_failed_payment_listed_as_paid_in_settlement_flags_discrepancy_without_recharging_and_enforces_authorized_manual_resolution`; SQL Server race/import tests in `Batch3SqlServerIntegrationTests`; `Batch3FinalCorrectionsTests` covers duplicate imports and no blind refund. | Discrepancy lifecycle and SQL race protections are covered, but not as a single externally hosted production-HTTP + SQL Server scenario. |
-| 8. New biller isolation | `PaymentBillerAdapterTests.Routes_to_live_adapter_with_stable_reference_and_preserves_cancellation`, adapter DI tests, and all three Docker provider tests verify the configured adapter boundary. | No automated “add a fourth biller by only adding integration/configuration files” change-set test was run. Existing registered adapter keys and catalog data still require configuration/catalog changes; no new provider was fabricated. |
+| **HC1. Duplicate payment requests** | **Live E2E HTTP + SQL Server + ElectroCo Docker mock:** Submitted identical `POST /api/payments` twice with same `idempotencyKey` -> 1st returned `201 Created` (`Idempotent-Replay: false`, `Completed`), 2nd returned `200 OK` (`Idempotent-Replay: true`, identical `paymentId`), conflicting payload with same key returned `409 Conflict`, exactly `1` `CAPTURE` ledger entry, exact single deduction (`1000.00 -> 947.50 EGP`, `held = 0.00`).<br>**Automated SQL tests:** `PaymentIdempotencySqlServerIntegrationTests` + `PaymentIdempotencyTests`. | **End-to-end verified** on real Kestrel HTTP + SQL Server + Docker mock. |
+| **HC2. ElectroCo 12-second timeout** | **Live E2E HTTP + SQL Server + slow ElectroCo Docker mock (`MOCK_DELAY_MS=12000`, `TimeoutSeconds=10`):** `POST /api/payments` timed out after `10,570 ms`, transitioned to `Unknown`, retained `HOLD` only (`Ledger=[HOLD]`, `available = 856.00`, `held = 42.50`, `0` `CAPTURE`, `0` `RELEASE`), and persisted `RETRY_ATTEMPTS` row `AttemptNo=1` scheduled at `+70s` (`10s` timeout + `60s` 1-minute retry delay, `PENDING`).<br>**Automated controlled-clock pipeline/SQL tests:** `PaymentExecutionPipelineTests.Biller_timeout_transitions_to_unknown_and_keeps_funds_held`, `Unknown_payment_retries_query_status_only_and_preserve_hold_for_inconclusive_results`, `SentToBiller_payment_is_never_dispatched_again`, and `ProductionFinancialLifecycleSqlServerIntegrationTests` (proving 1/5/15-minute non-resubmitting status-query retries and no blind refund). | **Timeout, `Unknown` state, preserved hold, and 1st retry scheduling verified end-to-end on real HTTP + Docker mock + SQL Server**; full 1/5/15-minute elapsed retry execution verified via controlled-clock SQL/pipeline tests (not waited out for 21 real wall-clock minutes). |
+| **HC3. AquaCo refusal** | **Live E2E HTTP + SQL Server + AquaCo Docker mock + live RabbitMQ:** Payment exceeding AquaCo's 75.00 outstanding amount (`75.01 EGP`) was refused (`AMT-409`), settled cleanly to `Refunded`, recorded `Ledger=[HOLD,RELEASE]`, and restored full balance (`held = 0.00`). Within the 10-second `NotificationWorker` async poll window (`t = 8s`), `PaymentNotificationObserver` created and delivered all 3 failure notifications (`SMS`, `EMAIL`, `PUSH`, all `Status=DELIVERED`) containing the failure reason (`Mock rejection`) via live RabbitMQ.<br>**Automated SQL & pipeline tests:** `ProductionFinancialLifecycleSqlServerIntegrationTests.Direct_biller_refusal_releases_hold_restores_balance_and_records_audits_on_sql_server`, `PaymentExecutionPipelineTests.AquaCo_error_code_failure_is_released_and_records_the_failure_reason`, and AquaCo Docker provider tests. | **End-to-end verified on real HTTP + AquaCo Docker mock + SQL Server + live RabbitMQ** (using the repository's simulated SMS/email/push sender adapters; notifications arrive asynchronously on `Notifications:PollIntervalSeconds = 10`). |
+| **HC4. Simultaneous wallet payments** | **Automated SQL Server concurrency tests (independent DbContexts & synchronized barriers):** `ProductionPaymentPipelineSqlServerIntegrationTests.Two_concurrent_production_payments_cannot_overspend_the_same_wallet`, `HardCase4SqlServerIntegrationTests.Two_distinct_concurrent_payments_cannot_reserve_more_than_the_wallet_balance`, and `AccountsAndWalletSqlServerIntegrationTests.Concurrent_holds_use_separate_contexts_without_negative_balances`. | **Verified on real SQL Server through the actual `PaymentExecutionPipeline`** (independent scopes/DbContexts); confirms 1 winner (`Completed`), 1 loser (`Rejected`), nonnegative balances, 1 hold/capture, and 0 ledger rows for loser. |
+| **HC5. SMS outage** | **Automated controlled-clock & SQL/RabbitMQ tests:** `Batch3NotificationsAndRabbitMqTests.HardCase5_sms_outage_does_not_block_payment_completion_or_push_and_retries_three_times_using_time_provider`, `RabbitMq_live_broker_publishes_consumes_and_dead_letters_poison_message` (live RabbitMQ), and SQL Server notification worker lease/recovery tests in `Batch3SqlServerIntegrationTests`. | **Verified via service/SQL/live-RabbitMQ tests with simulated SMS sender and `TimeProvider`** (no external commercial SMS gateway exists in the project). |
+| **HC6. Duplicate TopUpNet callback** | **Live E2E HTTP + SQL Server + TopUpNet Docker mock (`CALLBACK_REPEAT_COUNT=3`) + signed conflicting callback:** Submitted `POST /api/payments` (`100.00 EGP` + `1.50 EGP` fee = `101.50 EGP`) -> `InitialState=SentToBiller`; TopUpNet mock delivered 3 duplicate signed callbacks to `POST /api/biller-callbacks/topupnet` -> settled once to `Completed`, exactly `1` `CAPTURE`, `BalAfter=898.50`, `Held=0.00`, `CALLBACKS` recorded `APPLIED_SUCCESS: 1`. Follow-up HMAC-signed conflicting `failed` callback returned HTTP `200`, left payment `Completed`, recorded `CONFLICT_TERMINAL: 1` in `CALLBACKS`, and recorded `CallbackOutcomeConflict: 1` in `AUDIT_LOG_ENTRIES`.<br>**Automated SQL tests:** `Batch2SqlServerIntegrationTests.Concurrent_duplicate_and_conflicting_topupnet_callbacks_settle_once_and_audit_conflict_on_sql_server`, `ProductionFinancialLifecycleSqlServerIntegrationTests.Concurrent_duplicate_topupnet_callbacks_settle_financials_once_on_sql_server`, and `Batch3SqlServerIntegrationTests.Concurrent_reconciliation_retry_and_topupnet_callback_settle_same_unknown_payment_once_on_sql_server`. | **End-to-end verified** on real Kestrel HTTP + TopUpNet Docker mock + HMAC signature verification + SQL Server, plus concurrent SQL race tests. |
+| **HC7. Reconciliation discrepancy** | **Automated service & SQL Server tests:** `Batch3ReconciliationRegressionTests.HardCase7_failed_payment_listed_as_paid_in_settlement_flags_discrepancy_without_recharging_and_enforces_authorized_manual_resolution`, `Batch3SqlServerIntegrationTests`, and `Batch3FinalCorrectionsTests` (authoritative finality guard, duplicate import protection, audited manual resolution without recharging). | **Verified via service and SQL Server integration tests** (not driven as a single external Kestrel HTTP script). |
+| **HC8. New biller integration isolation** | **Automated adapter/factory/routing tests & architectural verification:** `PaymentBillerAdapterTests.Routes_to_live_adapter_with_stable_reference_and_preserves_cancellation`, `BillerIntegration` DI/factory tests, all 3 Docker provider tests, and code inspection of `BillerAdapterRegistry`, `IBillerAdapter`, `BillerCatalog`, and `Payments` confirm that adding a new biller requires only a new `IBillerAdapter` implementation, DI registration/options, and a Biller Catalog record — zero edits to `Payments`, `AccountsAndWallet`, `FeesAndCommissions`, `Notifications`, or `Reconciliation`. | **Verified via adapter/factory tests and module-boundary inspection** (no synthetic 4th biller was added to production code). |
 
 ## RabbitMQ and worker verification
 
 | Requirement | Evidence |
 |---|---|
-| Live message publish/consume | One live RabbitMQ test passed. |
-| Connection reuse, publisher confirms, disconnect recovery | `Batch3NotificationsAndRabbitMqTests.RabbitMq_queue_reuses_single_connection_and_confirmed_channel_and_recovers_after_broker_disconnect` uses a controlled broker/connection test double. |
-| Poison messages, bounded retries, dead-lettering | `RabbitMq_consumer_dead_letters_malformed_poison_messages_and_bounds_transient_retries` uses test doubles; the live RabbitMQ case also exercises poison-message dead-lettering. |
-| Duplicate notification delivery protection | Observer idempotency and SQL worker claim tests. |
-| Expired worker-lease recovery | `Expired_processing_lease_is_recovered_after_worker_crash` and SQL Server notification worker claim tests. |
-| Broker outage/recovery with durable DB fallback across restart | SQL is the durable source and recovery is implemented; no full live broker-outage/restart scenario was executed. |
+| Live message publish/consume/DLQ | `Batch3NotificationsAndRabbitMqTests.RabbitMq_live_broker_publishes_consumes_and_dead_letters_poison_message` passed against live Docker RabbitMQ (`127.0.0.1:5672`). |
+| Connection reuse, publisher confirms, disconnect recovery | `RabbitMq_queue_reuses_single_connection_and_confirmed_channel_and_recovers_after_broker_disconnect` (controlled test double). |
+| Poison messages, bounded retries, dead-lettering | Verified in both controlled-double unit test and live RabbitMQ integration test. |
+| Duplicate notification delivery & expired lease recovery | Verified via observer idempotency tests and `Batch3SqlServerIntegrationTests` SQL worker-lease tests. |
 
-Notification transport uses RabbitMQ for wake-up delivery and SQL-backed durable
-notification rows/leases for recovery. The implementation is event-driven
-within the layered modular monolith; it is not a separate notification service.
-Reconciliation is a layered module using its service boundary and worker leases;
-RabbitMQ is not used to process settlement decisions. Settlement-file
-connectors in this repository are filesystem-based; production SFTP/HTTPS
-connectors are not implemented. See
-`docs/notifications-and-reconciliation.md` and ADR
-`docs/adr/0001-notifications-and-reconciliation-event-processing.md`.
+## Remaining boundaries
 
-## Provider integration scope
-
-- ElectroCo Docker tests exercised the real HTTP adapter for API v2 inquiry and
-  payment.
-- AquaCo Docker tests exercised real XML request/response traffic, outstanding
-  amount enforcement, and invalid amount handling.
-- TopUpNet Docker tests exercised asynchronous callback delivery to the API.
-- Provider tests are isolated by adapter/base URL. The complete matrix of
-  timeouts, malformed payloads, callback replay, and one-provider-outage while
-  another completes was not run against all three Docker mocks.
-
-## Financial accounting evidence
-
-- Customer wallet balances are derived from ledger entries; SQL tests verify
-  this and concurrent holds do not produce negative available balances.
-- Capture and release flows write `CAPTURE`/`RELEASE` ledger entries and
-  corresponding audit actions in the Accounts and Wallets module.
-- Refunds use a persisted request, uniqueness/concurrency protections, and a
-  `REFUND` ledger entry; SQL tests cover concurrent decisions.
-- Agent commissions are persisted with their ledger entry reference and audit
-  record, and SQL tests cover duplicate processing.
-- Payment fee, amount, and total snapshots remain on each payment and are not
-  recalculated for in-flight recovery.
-- The daily report derives earned service fees from completed payment snapshots
-  and excludes payments with a persisted `REFUND`; commissions are summed from
-  persisted commission records joined to their actual `COMMISSION` ledger
-  entries. This prevents duplicating a commission that has no corresponding
-  ledger movement.
-
-There is no platform-owned wallet or separate platform revenue ledger. Fee
-income is represented by the immutable fee snapshot on a completed payment,
-while the customer ledger records the total capture. This is sufficient for
-the current fee-total report, but it is not a full double-entry settlement or
-treasury ledger. No platform ledger was added because the repository contains
-no verified platform-wallet ownership, settlement funding, or commission
-funding policy; inventing an account or balancing transaction would risk
-duplicating accounting. A future general-ledger/settlement requirement needs
-an approved chart-of-accounts and migration/backfill policy.
-
-## Current gaps
-
-The full suites pass, but the specified hard-case *combination* of production
-Kestrel HTTP + isolated SQL Server + live RabbitMQ/provider mocks is not
-implemented for every case. Production-host payment create/inquiry tests are
-not present in `ProductionHostIntegrationTests`; its SQL Server integration
-tests currently target service/pipeline behavior. The exact gaps are listed in
-the matrix above. No results are claimed for scenarios that were not run.
+- Commercial SMS/push/email gateways and external SFTP/HTTPS settlement connectors are intentionally simulated/filesystem-based per project scope.
+- HC2's 1/5/15-minute retry sequence and HC5's 3-retry SMS backoff use deterministic `TimeProvider` tests rather than real-time multi-minute wall-clock waits.
+- Notification generation from payment history events is asynchronous via `NotificationWorker` (`Notifications:PollIntervalSeconds`, default 10s) and RabbitMQ delivery.

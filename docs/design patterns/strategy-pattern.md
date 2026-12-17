@@ -1,4 +1,4 @@
-# Person 1 — Strategy Pattern: Fees and Commissions
+# Strategy Pattern: Fees and Commissions
 
 This document describes the Strategy Pattern as implemented in the FeesAndCommissions module. It is based on the checked-in source, the TDD commits, and the recorded Copilot prompts. It does not claim that a complete fee implementation existed before the Strategy Pattern work.
 
